@@ -26,6 +26,8 @@ The script creates a sample project and opens a fresh clone. It follows the link
 
 📖 Run `bash examples/usage-billing/run.sh --check` for the worked example in Appendix J. It calculates two charges when the tariff changes and checks the path from the SDD to the accepted capability specification.
 
+For a guided terminal tour, run `python3 examples/usage-billing/demo.py --lang en`. Press Enter to continue or enter a file number to inspect it.
+
 ### Installed protection boundary
 
 The installer binds the OS enforcement adapter and model wrappers to the kit's protocol. The adapter accepts protocol-1 JSON with `operation=run`, the command, role input, `root`, exact `write_files`, `output_dir`, `protected_paths`, `read_denied_paths`, `read_exception_files` and `network=false`. It starts a child process under these restrictions and returns the observed `exit_code`, `stdout` and `stderr`. The working directory is root and the runner receives JSON on stdin. Permit writes only to the output directory and named files. Block other writes, network access and access to secrets. Deny reads from audit and decision-source directories. Allow the role's own output directory and the exact executables in `read_exception_files`. The installer also blocks access to its environment's secret stores. Restrictions apply to child processes. Check commands receive `output_dir` as `AEF_OUTPUT_DIR`. Builds must write temporary results there.

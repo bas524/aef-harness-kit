@@ -13,8 +13,8 @@
 #
 # Прогон показывает маршрут одной SDD компонента usage-rating. Он не исполняет составное намерение, работу
 # billing, слияние MR, включение списаний и исправление дефекта: эти части сюжета раскрывает текст
-# Приложения J. Знание продукта при этом полное, как в Приложении I: требования РИ-027 и БТ-044, карта компонентов
-# и намерение ИНТ-9 с декомпозицией. По ним trace.py sdd проверяет SDD 0031 вверх (SDD 0002 кита).
+# Приложения J. SDD ссылается прямо на полный ИНТ-9. Его декомпозиция, карта компонентов
+# и контракт стыка позволяют проверить границы работы двух сервисов.
 #
 #   bash examples/usage-billing/run.sh            # построить проект во временном каталоге и напечатать журнал
 #   bash examples/usage-billing/run.sh <каталог>  # построить в указанном; ни он, ни соседние <каталог>.kb* и .kt не должны существовать
@@ -54,39 +54,7 @@ cat > "$KB/functions/ФУНКЦИЯ-021.md" <<'EOF'
 WHEN клиент с предоплатным счётом хранил данные в течение суток
 THEN в выписке появляется списание за хранение: объём в ГиБ·ч, тариф и сумма
 EOF
-mkdir -p "$KB/requirements/business" "$KB/requirements/application" "$KB/intents" "$KB/contracts"
-cat > "$KB/requirements/business/БТ-044.md" <<'EOF'
----
-id: БТ-044
-level: business
-kind: business-requirement
-status: active
-system: store
-links:
-  source: [INIT-6]
-  depends_on: []
-  previous: null
----
-
-Клиент платит за фактически использованное хранилище, а не фиксированную абонентскую плату.
-EOF
-cat > "$KB/requirements/application/РИ-027.md" <<'EOF'
----
-id: РИ-027
-level: application
-kind: user-story
-status: active
-system: store
-links:
-  source: [БТ-044]
-  part_of: ФУНКЦИЯ-021
-  depends_on: []
-  previous: null
----
-
-Как клиент с предоплатным лицевым счётом, я вижу в выписке ежедневное списание за хранение: объём в ГиБ·ч,
-тариф и сумму, чтобы платить за то, что хранил.
-EOF
+mkdir -p "$KB/intents" "$KB/contracts"
 cat > "$KB/components.yaml" <<'EOF'
 components:
   - name: usage-rating
@@ -100,16 +68,17 @@ cat > "$KB/intents/ИНТ-9.md" <<'EOF'
 # ИНТ-9 Оплата хранилища по потреблению
 
 ## Цель
-Клиент с предоплатным счётом платит за фактическое потребление хранилища.
+Сейчас клиент платит фиксированную абонентскую плату. Нужно перейти на оплату фактически использованного хранилища.
 
 ## Ограничения
-Только расчёт и списание платы за хранение. Управление балансом не меняется.
+В работу входят только предоплатные счета. Постоплата и недостаточный баланс вне этой задачи.
+Расчётные сутки — по UTC. Предел расчёта — 10 минут на 100 000 клиентов в согласованном профиле нагрузки.
 
 ## Критерии успеха
-В выписке видно потребление за сутки, тариф и сумму каждого начисления.
+Клиент хранил 100 ГиБ сутки по одному тарифу. В выписке одно списание на верную сумму с объёмом в ГиБ·ч и тарифом.
 
 ## Критерии отмены
-Невозможно получить достоверные показания потребления.
+Работа отменяется, если начисления и списания нельзя выпустить вместе.
 
 ## Ожидаемый бизнес-эффект
 Плата соответствует использованному объёму. Клиент может проверить её по выписке.
@@ -137,7 +106,7 @@ p = Path(sys.argv[1])
 s = p.read_text().replace("## Цель", f"Owner: А. Орлова\nVersion: 1\nReview Date: {date.today()}\nExamples: Критерии успеха\nMachine Readability: Markdown\nCross References: contracts/charge.md\n\n## Цель", 1)
 p.write_text(s)
 EOF
-(cd "$KB" && git add -A && gc "Владелец продукта" commit -qm "ФУНКЦИЯ-021, РИ-027, БТ-044, карта компонентов, ИНТ-9, контракт стыка" \
+(cd "$KB" && git add -A && gc "Владелец продукта" commit -qm "ИНТ-9, ФУНКЦИЯ-021, карта компонентов и контракт стыка" \
   && git push -q origin HEAD 2>/dev/null)
 KBC="$(git -C "$KB" rev-parse --short HEAD)"
 python3 "$P/.claude/chain/kb-readonly.py" lock "$KB" >/dev/null
@@ -161,7 +130,7 @@ cat > "$P/$SDD" <<'EOF'
 # 0031 Начисления за хранение по тарифу
 
 ## Problem
-Источник: product-kb:РИ-027@KBC
+Источник: product-kb:ИНТ-9@KBC#цель
 Намерение: product-kb:ИНТ-9@KBC
 Компонент: usage-rating
 
@@ -232,8 +201,8 @@ from datetime import date
 import sys
 p, kbc = sys.argv[1], sys.argv[2]
 s = open(p, encoding="utf-8").read()
-assert s.count("@KBC\n") == 2 and s.count("@KBC)") == 1
-open(p, "w", encoding="utf-8").write(s.replace("@KBC\n", "@" + kbc + "\n").replace("@KBC)", "@" + kbc + ")"))
+assert s.count("@KBC") == 3
+open(p, "w", encoding="utf-8").write(s.replace("@KBC", "@" + kbc))
 EOF
 python3 - "$P/$SDD" "$KBC" <<'EOF'
 from pathlib import Path
@@ -303,7 +272,7 @@ ID: RATING-3
 ## Rollback""",1)
 s=s.replace("- Расчёт за сутки дольше 10 минут.","- Расчёт за сутки для 100 000 клиентов дольше 10 минут на стенде нагрузки.")
 import re
-source = re.search(r"^Источник: (product-kb:ИНТ-9@[^\n]+)", s, re.M).group(1)
+source = re.search(r"^Намерение: (product-kb:ИНТ-9@[^\n]+)$", s, re.M).group(1) + "#критерии-успеха"
 s = s.replace("ID: RATING-3\n", "ID: RATING-3\nИсточник: " + source + "\n")
 assert "RATING-3" in s and "интервал\nсуток" in s and "100 000 клиентов" in s
 open(p,"w").write(s)
@@ -378,13 +347,81 @@ put producer.json <<'EOF'
  "provenance":{"model":"model-a","role":"Producer","autonomy":"R2"}}
 EOF
 route
-# Решение Owner вносится в SDD и коммитится.
-python3 - "$P/$SDD" <<'EOF'
-import sys; p=sys.argv[1]; s=open(p).read()
-s=s.replace("## Architecture","- Счётчик отдаёт GB (10^9 байт): переводить в ГиБ (2^30 байт) без промежуточного округления (решение Owner).\n\n## Architecture",1)
-open(p,"w").write(s)
+# Условное решение владельца сохраняется в настоящем Git-репозитории знания.
+ADR="adr/0016-gb-conversion.md"
+adr_work="$H/adr-work"
+printf '# ADR 0016\n## Целевой набор\n- `%s`\n' "$ADR" > "$H/adr-task.md"
+python3 "$P/.claude/chain/kb-task.py" open "$KB" "$adr_work" "$H/adr-task.md" >/dev/null
+mkdir -p "$adr_work/adr"
+cat > "$adr_work/$ADR" <<EOF
+# ADR 0016. Перевод показаний счётчика из ГБ в ГиБ
+
+- Статус: accepted
+- Owner: А. Орлова
+- Дата: $(date +%F)
+- Review Date: $(date +%F)
+- Version: 1
+- Класс документа: K1
+- Examples: 1 ГБ за 24 часа даёт 22,351741790771484375 ГиБ·ч.
+- Machine Readability: Markdown
+- Cross References: SDD 0031, RATING-5
+
+## Контекст
+Счётчик отдаёт десятичные гигабайты, а тариф задан за ГиБ·ч.
+
+## Варианты
+Остановить начисление до замены счётчика или переводить его показания при расчёте.
+
+## Решение
+Переводить ГБ в ГиБ как объём × 10^9 / 2^30 без промежуточного округления.
+Количество байтов известно в обеих единицах, поэтому расчёт можно продолжить.
+
+## Последствия
+Округляется только сумма начисления. RATING-5 проверяет объём и сумму через функцию расчёта.
 EOF
-(cd "$P" && gc "А. Орлова" commit -qam "SDD 0031: перевод GB в ГиБ, решение Owner")
+(cd "$adr_work" && git add -- "$ADR" && gc "А. Орлова" commit -qm "ADR 0016: перевод ГБ в ГиБ")
+python3 "$P/.claude/chain/kb-task.py" check "$adr_work" > "$H/logs/adr-scope.log"
+git -C "$adr_work" push -q origin HEAD
+python3 "$P/.claude/chain/kb-readonly.py" update "$KB" >/dev/null
+adr_ref="product-kb:$ADR@$(git -C "$adr_work" rev-parse HEAD)#решение"
+python3 - "$P/$SDD" "$adr_ref" "$P/tests/rating_test.py" <<'EOF'
+from pathlib import Path
+import sys
+
+sdd, ref, tests = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+requirement = f"""### Requirement: Преобразование единицы объёма
+The system SHALL переводить ГБ в ГиБ без промежуточного округления.
+
+ID: RATING-5
+Источник: {ref}
+
+#### Scenario: счётчик передаёт десятичные гигабайты
+- **WHEN** клиент хранит 1 ГБ все 24 часа по тарифу 100 копеек за ГиБ·ч
+- **THEN** потребление равно 24 × 10^9 / 2^30 ГиБ·ч, начисление равно 2235 копейкам
+- Test: tests/rating_test.py::test_decimal_gb_conversion
+
+"""
+text = sdd.read_text().replace("## Constraints\n", f"## Constraints\n- Перевод ГБ в ГиБ: {ref}\n")
+text = text.replace("которой нет в ADR 0015.", "которую не описывают ADR 0015 и ADR 0016.")
+sdd.write_text(text.replace("## Rollback", requirement + "## Rollback"))
+criterion = """def test_decimal_gb_conversion():  # RATING-5
+    from decimal import Decimal
+    from daily_rating import daily_charges
+    charge, = daily_charges("c1", DAY, [1] * 24, "GB", [(0, "store-std", "Стандарт", 1, "100")])
+    assert charge["quantity_gib_h"] == Decimal("22.351741790771484375")
+    assert charge["amount_kop"] == 2235
+
+
+"""
+tests.write_text(tests.read_text().replace('if __name__ == "__main__":', criterion + 'if __name__ == "__main__":')
+                 .replace("RATING-1, RATING-2, RATING-3.", "RATING-1, RATING-2, RATING-3, RATING-5."))
+EOF
+(cd "$P" && git add "$SDD" tests/rating_test.py && gc "А. Орлова" commit -qm "SDD 0031: ADR 0016 и критерий RATING-5 до реализации")
+if run_log conversion-before-code.log python3 tests/rating_test.py; then
+  echo "RATING-5 должен быть красным до реализации" >&2
+  exit 1
+fi
+grep -q '^FAIL test_decimal_gb_conversion:' "$H/logs/conversion-before-code.log"
 # Пакет паузы уходит в архив под новым именем. Метка .routed хранит хеш его содержимого, поэтому повторно
 # он не разбирается. Общего механизма возобновления в ките пока нет.
 mv "$H/producer.json" "$H/producer.paused-1.json"
@@ -443,7 +480,7 @@ run_log verify.log python3 tests/rating_test.py
 put producer.json <<EOF
 {"spec":"0031","stage":"producer","status":"produced","iteration":1,"sdd_ref":"docs/spec/0031-daily-rating.md",
  "artifact":"git diff: src/daily_rating.py","evidence":["handoffs/0031/logs/verify.log"],
- "evidence_summary":"3 passed","target_files":["src/daily_rating.py"],
+ "evidence_summary":"4 passed","target_files":["src/daily_rating.py"],
  "evidence_tree":"$(fp)","provenance":{"model":"model-a","role":"Producer","autonomy":"R2"}}
 EOF
 route
@@ -477,38 +514,13 @@ cat > "$P/$C/proposal.md" <<'EOF'
 Раз в сутки usage-rating передаёт в billing начисления: по одному на каждый интервал суток с неизменным тарифом,
 сумма каждого начисления до копейки вниз.
 EOF
-cat > "$P/$C/specs/rating/spec.md" <<'EOF'
-## ADDED Requirements
-
-### Requirement: Суточное начисление
-The system SHALL за каждые сутки передавать в billing начисление за хранение по каждому предоплатному клиенту: объём в ГиБ·ч, тариф и сумму в копейках.
-
-ID: RATING-1
-
-#### Scenario: тариф не менялся
-- **WHEN** клиент хранил 100 ГиБ сутки по тарифу 5 копеек за ГиБ·ч
-- **THEN** одно начисление: 2400 ГиБ·ч, 12000 копеек
-- Test: tests/rating_test.py::test_daily_charge
-
-### Requirement: Округление суммы
-The system SHALL округлять сумму каждого начисления до копейки вниз по ADR 0015.
-
-ID: RATING-2
-
-#### Scenario: дробная сумма
-- **WHEN** стоимость интервала 1234,56 копейки
-- **THEN** сумма начисления 1234 копейки
-- Test: tests/rating_test.py::test_rounding_down
-
-### Requirement: Смена тарифа в течение суток
-The system SHALL при смене тарифа посреди суток передавать отдельное начисление на каждый интервал с неизменным тарифом.
-
-ID: RATING-3
-
-#### Scenario: смена тарифа в 12:00
-- **WHEN** клиент хранил 100 ГиБ сутки, тариф сменился с 5 на 4 копейки за ГиБ·ч в 12:00
-- **THEN** два начисления: 1200 ГиБ·ч на 6000 копеек и 1200 ГиБ·ч на 4800 копеек
-- Test: tests/rating_test.py::test_tariff_change
+# Переносим в дельту проверенные критерии из этой редакции SDD вместе с источниками и Test:.
+python3 - "$P/$SDD" "$P/$C/specs/rating/spec.md" <<'EOF'
+from pathlib import Path
+import sys
+sdd, delta = map(Path, sys.argv[1:])
+criteria = sdd.read_text().split("## Acceptance Criteria\n", 1)[1].split("\n## ", 1)[0]
+delta.write_text("## ADDED Requirements\n\n" + criteria.strip() + "\n")
 EOF
 cat > "$H/product-delta.md" <<'EOF'
 # Продуктовая дельта — 0031
@@ -517,13 +529,6 @@ cat > "$H/product-delta.md" <<'EOF'
 | product-kb:ФУНКЦИЯ-021 | при смене тарифа посреди суток клиент видит в выписке отдельное списание на каждый интервал | MODIFIED | RATING-3 |
 ## Целевой набор для задачи знания
 - `functions/ФУНКЦИЯ-021.md`
-EOF
-python3 - "$P/$SDD" "$P/$C/specs/rating/spec.md" <<'EOF'
-from pathlib import Path
-import re, sys
-sources = dict(re.findall(r"ID: (RATING-\d+)\s+Источник: ([^\n]+)", Path(sys.argv[1]).read_text()))
-p = Path(sys.argv[2])
-p.write_text(re.sub(r"ID: (RATING-\d+)\n", lambda m: m[0] + "Источник: " + sources[m[1]] + "\n", p.read_text()))
 EOF
 run_log openspec-validate.log python3 .claude/chain/openspec.py validate 0031-daily-rating
 put docwriter.json <<EOF
@@ -536,7 +541,7 @@ EOF
 route
 cat > "$P/docs/reviews/0031.brief.md" <<'EOF'
 Что изменилось: суточные начисления за хранение, при смене тарифа посреди суток — по начислению на интервал (RATING-3, tests/rating_test.py::test_tariff_change).
-Неочевидный выбор: GB переводятся в ГиБ без промежуточного округления (решение Owner, SDD Constraints).
+Неочевидный выбор: GB переводятся в ГиБ без промежуточного округления (ADR 0016, RATING-5, tests/rating_test.py::test_decimal_gb_conversion).
 Откат: удалить DailyRating, пока не включён флаг usage_billing. Уже списанное по начислениям откат не возвращает (SDD Rollback).
 EOF
 put explainer.json <<'EOF'
@@ -547,7 +552,7 @@ EOF
 route
 
 # --- рубеж человека: приёмка, перенос дельты в спецификацию-факт, коммит реализации ----------------------------
-human "HUMAN-GATE spec=0031 decision=accepted by=А. Орлова checked=RATING-3,Constraints"
+human "HUMAN-GATE spec=0031 decision=accepted by=А. Орлова checked=RATING-3,RATING-5,Constraints"
 run_log openspec-archive.log python3 .claude/chain/openspec.py archive 0031-daily-rating
 (cd "$P" && git add -A && gc "А. Орлова" commit -qm "0031: реализация и спецификация-факт (принято на рубеже человека)")
 
@@ -606,8 +611,43 @@ expect 'HUMAN-GATE spec=0031 decision=accepted .* simulated=true'               
 known='SEEN|SCOPE ok|KB ok|EVIDENCE ok|TREE ok|DISPATCH|CRITIC verdict=needs-work|CRITIC-INPUT|CRITIC-ROUND|INPUT ok|CONSULT|DISPUTE-OPENED|DISPUTE spec|PAUSED|RESUME|PRODUCT-DELTA spec|KNOWLEDGE-ACCEPTED|EXPLAINED|KNOWLEDGE-TASK-NEEDED|HUMAN-GATE'
 other="$(sed 's/^[^|]*| //' "$LOG" | grep -vE "^($known)" || true)"
 [ -z "$other" ] && ok "в журнале только события сюжета" || bad "неожиданные события в журнале: $other"
+# Сверяем маршрут по сохранённым артефактам задачи, включая принятую спецификацию.
+python3 - "$P" "$KB" "$SDD" <<'PY_CHECK' || bad 'нарушена связь решения, требования и теста RATING-5'
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+project, kb = map(Path, sys.argv[1:3])
+sdd = (project / sys.argv[3]).read_text()
+header = sdd.split("## Problem\n", 1)[1].split("\n## ", 1)[0]
+ref = re.search(r"^Источник: product-kb:ИНТ-9@([0-9a-f]{7,40})#цель$", header, re.M)
+assert ref, "Источником SDD 0031 должен быть полный ИНТ-9"
+def kb_files(rev):
+    return subprocess.check_output(["git", "-C", str(kb), "ls-tree", "-rz", "--name-only", rev],
+                                   text=True).split("\0")
+for rev in (ref[1], "HEAD"):
+    paths = kb_files(rev)
+    assert "intents/ИНТ-9.md" in paths and not any(path.startswith("requirements/") for path in paths), paths
+fact = (project / "openspec/specs/rating/spec.md").read_text()
+source = r"product-kb:(adr/0016-gb-conversion\.md)@([0-9a-f]{40})#решение"
+for text in (sdd, fact):
+    record = re.search(r"^ID: RATING-5\nИсточник: (" + source + r")$", text, re.M)
+    assert record, "RATING-5: нет закреплённой ссылки на решение ADR 0016"
+    block = text[record.end():].split("\n## ", 1)[0].split("\n### Requirement:", 1)[0]
+    assert "- Test: tests/rating_test.py::test_decimal_gb_conversion" in block
+    if text == sdd:
+        sdd_ref = record[1]
+        assert sdd_ref in sdd.split("## Constraints\n", 1)[1].split("\n## ", 1)[0]
+    else:
+        assert sdd_ref == record[1], "После архивирования изменился источник RATING-5"
+adr = subprocess.check_output(["git", "-C", str(kb), "show", record[3] + ":" + record[2]], text=True)
+assert "## Решение" in adr
+for name in ("verify.log", "review-verify.log"):
+    assert "PASS test_decimal_gb_conversion" in (project / "handoffs/0031/logs" / name).read_text().splitlines()
+PY_CHECK
 # Настоящие проверки дали тот результат, о котором пишут пакеты.
-grep -q '^3 passed, 0 failed' "$H/logs/verify.log" && ok "тесты после реализации: 3 passed" || bad "тесты после реализации не прошли"
+grep -q '^4 passed, 0 failed' "$H/logs/verify.log" && ok "тесты после реализации: 4 passed" || bad "тесты после реализации не прошли"
 grep -q 'failed' "$H/logs/criteria-before-code.log" && ok "тесты до реализации красные: критерии раньше кода" || bad "тесты до реализации должны быть красными"
 for f in trace-sdd-1 trace-sdd-2 trace-sdd-3 review-trace openspec-validate; do
   grep -q 'ошибок 0' "$H/logs/$f.log" && ok "$f: валидатор без ошибок" || bad "$f: валидатор нашёл ошибки"
