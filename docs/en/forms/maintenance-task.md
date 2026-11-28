@@ -47,9 +47,9 @@ Explain the mechanism that makes the code diverge from the requirement. Attach e
 
 List the test identifier (`{{TEST_ID_FORMAT}}`), a passing run and the applicable project checks, such as available dynamic analysis. The criterion is restored conformance to `Spec ref`. “Improved” is not a done criterion. Add any missing scenario and its test while preserving the requirement's meaning. New behavior needs an SDD. For a recovered requirement, also include the current-behavior delta, its source line and a test that refers to the requirement.
 
-## Scope-lock
+## Target files
 
-List the files the task may touch. If another file is needed, keep the scope fixed and revisit the task definition.
+List the files this task may change. If another file is needed, stop and revisit the task definition.
 
 ## Evidence
 
