@@ -1,0 +1,321 @@
+"""NW-3/5/11/12: append-only observations and recoverable publication.
+
+The store must be protected by the installed execution boundary. Hashes detect
+corruption against retained references, they do not replace that boundary.
+"""
+
+from contextlib import contextmanager
+import datetime
+import fcntl
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import uuid
+import threading
+
+from admission import _json
+from change_contract import digest, safe_file
+
+
+def atomic(path, data):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink():
+        raise ValueError(f"symlink output: {path}")
+    tmp = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
+    try:
+        with open(tmp, "xb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+
+
+def read_json(path):
+    return _json(Path(path).read_text())
+
+
+def encoded(value):
+    return json.dumps(
+        value, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode()
+
+
+class Store:
+    def __init__(self, root, base, change):
+        self.root = Path(root).absolute()
+        base = Path(base).absolute()
+        if base.is_relative_to(self.root):
+            raise ValueError("WORKFLOW_STORE must be outside the worktree")
+        if not change or "/" in change or change in (".", ".."):
+            raise ValueError("invalid task identity")
+        common = subprocess.check_output(
+            ["git", "-C", str(root), "rev-parse", "--git-common-dir"], text=True
+        ).strip()
+        common = (self.root / common).resolve()
+        self.repository_id = digest(str(common))
+        self.worktree_id = digest(str(self.root.resolve()))
+        self.path = base / self.repository_id / self.worktree_id / change
+        # Do not traverse a pre-existing symlink in the protected store.
+        current = Path(self.path.anchor)
+        for part in self.path.parts[1:]:
+            current = current / part
+            if current.is_symlink():
+                raise ValueError(f"symlink store: {current}")
+        self.path.mkdir(parents=True, exist_ok=True)
+        (self.path / "blobs").mkdir(exist_ok=True)
+        self._thread_lock = threading.RLock()
+        self._depth = 0
+        self._fd = None
+
+    @contextmanager
+    def lock(self):
+        with self._thread_lock:
+            if not self._depth:
+                p = self.path / ".lock"
+                if p.is_symlink():
+                    raise ValueError("symlink lock")
+                self._fd = open(p, "a+b")
+                fcntl.flock(self._fd, fcntl.LOCK_EX)
+            self._depth += 1
+            try:
+                yield self
+            finally:
+                self._depth -= 1
+                if not self._depth:
+                    fcntl.flock(self._fd, fcntl.LOCK_UN)
+                    self._fd.close()
+                    self._fd = None
+
+    def events(self):
+        path = self.path / "events.jsonl"
+        if not path.exists():
+            return []
+        if path.is_symlink():
+            raise ValueError("symlink journal")
+        events = []
+        prev = "0" * 64
+        for raw in path.read_bytes().splitlines():
+            event = _json(raw.decode())
+            data = {k: v for k, v in event.items() if k != "hash"}
+            if (
+                event.get("seq") != len(events) + 1
+                or event.get("prev") != prev
+                or event.get("hash") != digest(data)
+            ):
+                raise ValueError("journal integrity mismatch")
+            for h in event.get("blobs", {}).values():
+                self.blob(h)
+            events.append(event)
+            prev = event["hash"]
+        return events
+
+    def blob(self, h):
+        import re
+
+        if not isinstance(h, str) or not re.fullmatch("[0-9a-f]{64}", h):
+            raise ValueError("invalid blob hash")
+        p = self.path / "blobs" / h
+        if p.is_symlink() or not p.is_file():
+            raise ValueError("missing ordinary evidence blob")
+        raw = p.read_bytes()
+        if digest(raw) != h:
+            raise ValueError("evidence blob changed")
+        return raw
+
+    def save_blob(self, raw):
+        h = digest(raw)
+        path = self.path / "blobs" / h
+        if path.exists():
+            self.blob(h)
+        else:
+            atomic(path, raw)
+        return h
+
+    def observe(self, kind, data, blobs=None):
+        with self.lock():
+            events = self.events()
+            saved = {k: self.save_blob(v) for k, v in (blobs or {}).items()}
+            event = {
+                "seq": len(events) + 1,
+                "prev": events[-1]["hash"] if events else "0" * 64,
+                "kind": kind,
+                "at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "data": data,
+                "blobs": saved,
+            }
+            event["hash"] = digest(event)
+            path = self.path / "events.jsonl"
+            if path.is_symlink():
+                raise ValueError("symlink journal")
+            with path.open("ab") as f:
+                f.write(encoded(event) + b"\n")
+                f.flush()
+                os.fsync(f.fileno())
+            return {"event_hash": event["hash"], "blobs": saved}
+
+    def verify_receipt(self, receipt, *, actor, inputs_hash):
+        events = self.events()
+        event = next(
+            (e for e in events if e["hash"] == receipt.get("event_hash")), None
+        )
+        if (
+            not event
+            or event["kind"] != "execution-completed"
+            or receipt.get("blobs") != event["blobs"]
+        ):
+            raise ValueError("unobserved receipt")
+        data = event["data"]
+        if data.get("actor") != actor or data.get("inputs_hash") != inputs_hash:
+            raise ValueError("foreign or stale receipt")
+        return data
+
+    def latest(self, kind):
+        return next((e for e in reversed(self.events()) if e["kind"] == kind), None)
+
+    def export(self):
+        with self.lock():
+            events = self.events()
+            head = events[-1]["hash"] if events else "0" * 64
+            target = self.path / "exports" / head
+            if target.exists():
+                ref = read_json(self.path / "export-refs" / (head + ".json"))
+                verify_export(ref)
+                return ref
+            target.mkdir(parents=True)
+            files = {}
+            # Include protected router records, prompts and observations, not just role summaries.
+            for p in sorted(self.path.rglob("*")):
+                if (
+                    not p.is_file()
+                    or p.is_relative_to(self.path / "exports")
+                    or p.name == ".lock"
+                    or p.name.endswith(".tmp")
+                ):
+                    continue
+                if p.is_symlink():
+                    raise ValueError("symlink audit input")
+                rel = p.relative_to(self.path)
+                dest = target / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                raw = p.read_bytes()
+                atomic(dest, raw)
+                files[str(rel)] = digest(raw)
+            manifest = {
+                "version": 1,
+                "repository": self.repository_id,
+                "worktree": self.worktree_id,
+                "head": head,
+                "files": files,
+            }
+            atomic(target / "manifest.json", encoded(manifest))
+            ref = {"path": str(target), "manifest_hash": digest(encoded(manifest))}
+            atomic(self.path / "export-refs" / (head + ".json"), encoded(ref))
+            return ref
+
+    def pending_transaction(self):
+        return (self.path / "transaction.json").exists()
+
+    def transaction(self, identity, changes, *, fail_after=None):
+        """Publish only an already-authorized snapshot, with a recoverable prepare record."""
+        with self.lock():
+            if self.pending_transaction():
+                self.recover_transaction()
+            plan = {}
+            for filename, new in sorted(changes.items()):
+                p = safe_file(Path(filename), self.root, missing=True)
+                old = p.read_bytes() if p.exists() else None
+                plan[str(p.relative_to(self.root))] = {
+                    "old": None if old is None else self.save_blob(old),
+                    "new": None if new is None else self.save_blob(new),
+                }
+            tx = {"identity": identity, "root": str(self.root), "files": plan}
+            key = digest(tx)
+            if any(
+                e["kind"] == "transaction-commit" and e["data"]["id"] == key
+                for e in self.events()
+            ):
+                return
+            atomic(self.path / "transaction.json", encoded(dict(tx, id=key)))
+            self.observe("transaction-prepare", {"id": key, "identity": identity})
+            self._apply_transaction(dict(tx, id=key), fail_after)
+
+    def _apply_transaction(self, tx, fail_after=None):
+        if tx["root"] != str(self.root):
+            raise ValueError("foreign transaction")
+        done = 0
+        for rel, item in tx["files"].items():
+            p = safe_file(self.root / rel, self.root, missing=True)
+            current = digest(p.read_bytes()) if p.exists() else None
+            if current not in (item["old"], item["new"]):
+                raise ValueError(f"transaction conflict: {rel}")
+            if current != item["new"]:
+                if item["new"] is None:
+                    p.unlink()
+                else:
+                    atomic(p, self.blob(item["new"]))
+            done += 1
+            if done == fail_after:
+                raise RuntimeError("injected transaction interruption")
+        self.observe("transaction-commit", {"id": tx["id"], "identity": tx["identity"]})
+        (self.path / "transaction.json").unlink()
+
+    def recover_transaction(self):
+        with self.lock():
+            if self.pending_transaction():
+                self._apply_transaction(read_json(self.path / "transaction.json"))
+
+
+def verify_export(ref):
+    path = Path(ref["path"])
+    raw = safe_file(path / "manifest.json", path).read_bytes()
+    if digest(raw) != ref["manifest_hash"]:
+        raise ValueError("audit manifest mismatch")
+    manifest = _json(raw.decode())
+    actual = {
+        str(p.relative_to(path))
+        for p in path.rglob("*")
+        if p.is_file() and p != path / "manifest.json"
+    }
+    if actual != set(manifest["files"]):
+        raise ValueError("audit file set mismatch")
+    for name, h in manifest["files"].items():
+        if digest(safe_file(path / name, path).read_bytes()) != h:
+            raise ValueError(f"audit changed: {name}")
+    return True
+
+
+def archive_projection(raw, source, destination, mapping, root):
+    """Rebase ordinary Markdown links while preserving the reviewed original blob."""
+    import re
+    from urllib.parse import unquote
+
+    text = raw.decode("utf-8")
+
+    def link(match):
+        address = match.group(1)
+        if re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*:", address) or address.startswith("#"):
+            return match.group(0)
+        path, sep, fragment = address.partition("#")
+        path = unquote(path.strip("<>"))
+        target = (source.parent / path).resolve()
+        if not target.is_relative_to(root):
+            raise ValueError(f"archive link outside repository: {address}")
+        safe_file(target, root, directory=target.is_dir())
+        mapped = mapping.get(str(target), target)
+        relative = os.path.relpath(mapped, destination.parent)
+        if " " in relative:
+            relative = "<" + relative + ">"
+        return "](" + relative + (sep + fragment if sep else "") + ")"
+
+    return re.sub(r"\]\(([^)\n]+)\)", link, text).encode()

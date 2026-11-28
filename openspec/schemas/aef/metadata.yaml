@@ -1,0 +1,7 @@
+schema: aef
+task_ref: <путь каталога изменения>
+Version: 1
+Review Date: <YYYY-MM-DD>
+Examples: сценарии specs
+Machine Readability: Markdown
+Cross References: proposal.md, design.md, tasks.md

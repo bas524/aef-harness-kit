@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "sandbox": {
+    "protocol": 1,
+    "argv": ["<absolute-path-to-protection-adapter>"],
+    "executable_sha256": "<sha256>"
+  },
+  "decision_source": {
+    "protocol": 1,
+    "argv": ["<absolute-python>", "<pinned-controller>/workflow_adapters.py", "--journal-source"],
+    "executable_sha256": "<sha256-of-python-executable>",
+    "transport_id": "<registered-transport>",
+    "roots": ["<absolute-protected-journal-directory>"]
+  },
+  "authorities": [{
+    "owner_id": "<Owner-from-proposal>",
+    "author_id": "<user-identity-in-transport>",
+    "transport_id": "<registered-transport>",
+    "actions": ["architecture", "resume", "accept", "activate", "exception"]
+  }],
+  "profiles": {
+    "product": {
+      "enabled": true,
+      "prepare": [],
+      "build": [],
+      "no_build_reason": "<explain-why-prepare-and-build-are-not-needed>",
+      "checks": [{"requirement_ids": ["<requirement-ID>"], "argv": ["<absolute-test-command>"]}],
+      "write_roots": ["<relative-code-directory>", "<relative-test-directory>"],
+      "research_roots": [],
+      "gates": {
+        "nfr": {"required": true},
+        "conformance": {"required": true},
+        "security": {"required": true}
+      }
+    },
+    "harness": {"enabled": false},
+    "research": {"enabled": false}
+  },
+  "exceptions": []
+}

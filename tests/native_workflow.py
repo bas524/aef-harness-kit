@@ -1,0 +1,1367 @@
+#!/usr/bin/env python3
+"""SDD 0005: executable criteria, committed before implementation.
+
+Temporary repositories only. Synthetic roles prove orchestration, never model quality.
+Negative cases change one input from a valid control. Provider activation is separate.
+"""
+import copy
+import datetime
+import hashlib
+import importlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+KIT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(KIT / ".claude/chain"))
+
+
+def git(root, *args):
+    return (
+        subprocess.check_output(["git", "-C", str(root), *args], stderr=subprocess.PIPE)
+        .decode()
+        .strip()
+    )
+
+
+def put(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    return path
+
+
+def meta():
+    return (
+        "Version: 1\nReview Date: "
+        + str(datetime.date.today())
+        + "\nExamples: scenarios\nMachine Readability: Markdown\nCross References: proposal.md\n"
+    )
+
+
+class Fixture:
+    def __init__(self, folder):
+        folder = Path(folder).resolve()
+        self.root = Path(folder) / "component"
+        self.root.mkdir()
+        git(self.root, "init", "-q")
+        git(self.root, "config", "user.name", "Fixture")
+        git(self.root, "config", "user.email", "fixture@example.invalid")
+        self.change = self.root / "openspec/changes/01-feature"
+        self.proposal = put(
+            self.change / "proposal.md",
+            "# Feature\n"
+            + meta()
+            + """Owner: Owner One
+
+## Цель
+Пользователь получает подтверждённый результат.
+## Ограничения
+Один компонент.
+## Критерии успеха
+Вызов возвращает результат.
+## Критерии отмены
+Потребность отпала.
+## Ожидаемый бизнес-эффект
+Меньше ручной работы.
+## Problem
+Компонент: demo
+Нет результата.
+## Outcome
+Результат доступен.
+## Constraints
+Нет внешних последствий.
+## Owner
+Owner One
+""",
+        )
+        git(self.root, "add", ".")
+        git(self.root, "commit", "-qm", "business source")
+        self.source = (
+            "repo:openspec/changes/01-feature/proposal.md@"
+            + git(self.root, "rev-parse", "HEAD")
+            + "#цель"
+        )
+        put(
+            self.change / ".openspec.yaml",
+            "schema: aef\ntask_ref: openspec/changes/01-feature\n" + meta(),
+        )
+        self.design = put(
+            self.change / "design.md",
+            """# Design
+## Architecture
+Один обработчик возвращает заданный результат.
+## Rollback
+Откат изменения.
+## Entity inventory
+| ID | Kind | Name | Note |
+|---|---|---|---|
+| E1 | module | src/feature.py | Обработчик |
+""",
+        )
+        self.tasks = put(
+            self.change / "tasks.md",
+            """# Tasks
+## Autonomy Level
+R2
+## Stop-conditions
+При расширении границы остановиться.
+## Evidence
+Собственные прогоны сохраняются в аудите.
+## Work
+- [ ] Добавить обработчик.
+""",
+        )
+        self.spec = put(
+            self.change / "specs/feature/spec.md",
+            """## ADDED Requirements
+
+### Requirement: Return result
+The system SHALL return the specified result.
+ID: REQ-1
+Источник: `"""
+            + self.source
+            + """`
+#### Scenario: Success
+- **WHEN** called
+- **THEN** result is returned
+- Test: tests/feature.py::test_result
+""",
+        )
+        put(
+            self.root / "PROJECT.md",
+            "| Slot | Value |\n|---|---|\n| `{{COMPONENT}}` | demo |\n| `{{ENTITY_KINDS}}` | module, type, config, test-suite |\n",
+        )
+        put(self.root / "src/feature.py", "VALUE = 1\n")
+        put(self.root / "tests/feature.py", "def test_result():\n    assert True\n")
+        self.config_path = self.root / "workflow.json"
+        self.store = Path(folder) / "control"
+        self.transport = Path(folder) / "human"
+        self.transport.mkdir()
+        # Adapter fixtures are intentionally synthetic. They cannot activate a real installation.
+        adapter = put(
+            Path(folder) / "adapter.py",
+            '#!/usr/bin/env python3\nimport json,sys\nprint(json.dumps({"synthetic":True}))\n',
+        )
+        adapter.chmod(0o755)
+        digest = hashlib.sha256(adapter.read_bytes()).hexdigest()
+        self.config = {
+            "schema_version": 1,
+            "sandbox": {
+                "protocol": 1,
+                "argv": [str(adapter)],
+                "executable_sha256": digest,
+            },
+            "decision_source": {
+                "protocol": 1,
+                "argv": [str(adapter)],
+                "executable_sha256": digest,
+                "transport_id": "fixture",
+                "roots": [str(self.transport)],
+            },
+            "authorities": [
+                {
+                    "owner_id": "Owner One",
+                    "author_id": "owner",
+                    "transport_id": "fixture",
+                    "actions": [
+                        "architecture",
+                        "resume",
+                        "accept",
+                        "activate",
+                        "exception",
+                    ],
+                }
+            ],
+            "profiles": {
+                "product": {
+                    "enabled": True,
+                    "prepare": [],
+                    "build": [],
+                    "no_build_reason": "Interpreted fixture",
+                    "checks": [
+                        {
+                            "requirement_ids": ["REQ-1"],
+                            "argv": [sys.executable, "-c", 'print("checked")'],
+                        }
+                    ],
+                    "write_roots": ["src", "tests"],
+                    "research_roots": [],
+                    "gates": {
+                        n: {"required": False, "reason": "Fixture only"}
+                        for n in ("nfr", "conformance", "security")
+                    },
+                },
+                "harness": {"enabled": False},
+                "research": {"enabled": False},
+            },
+            "exceptions": [],
+        }
+        self.save_config()
+        env = (
+            'WORKFLOW_CONFIG="workflow.json"\nWORKFLOW_STORE="'
+            + str(self.store)
+            + '"\n'
+        )
+        env += 'REQ_ID_PATTERN="REQ-[0-9]+"\nCOMPONENT="demo"\nENTITY_KINDS="module type config test-suite"\n'
+        env += 'PRODUCT_KB_PATH="—"\nPILOT_UNTIL="—"\nPILOT_RECORD="—"\nREVIEWS_DIR="reviews"\nPLATFORM_FILES=".claude/"\nCHAIN_MAX_CRITIC_ROUNDS="5"\n'
+        env += 'HANDOFF_DIR="handoffs"\nOPENSPEC_DIR="openspec"\nTEST_DIR="tests"\n'
+        for role in [
+            "CRITIC",
+            "PRODUCER",
+            "REVIEWER",
+            "NFR",
+            "CONFORMANCE",
+            "SECURITY",
+            "DOCWRITER",
+            "EXPLAINER",
+        ]:
+            env += (
+                f'MODEL_{role}="fixture-{role.lower()}"\nWRAPPER_{role}="{adapter}"\n'
+            )
+        put(self.root / ".claude/chain/chain.env", env)
+        git(self.root, "add", ".")
+        git(self.root, "commit", "-qm", "contract")
+
+    def save_config(self):
+        put(self.config_path, json.dumps(self.config))
+
+    def load(self):
+        return importlib.import_module("change_contract").load_contract(
+            self.change, root=self.root
+        )
+
+    def engine(self):
+        return importlib.import_module("workflow_runtime").Runtime(self.root)
+
+
+class SyntheticExecution:
+    """Test-only trusted boundary. Never writes installation-verified or active."""
+
+    def __init__(self, fixture, engine):
+        self.f, self.e = fixture, engine
+        self.calls = []
+        self.verdicts = {}
+        self.change_before_result = None
+
+    def run(self, config, command, request, **kw):
+        if not request:
+            result = subprocess.run(
+                command, cwd=kw["root"], capture_output=True, text=True
+            )
+            return {
+                "exit_code": result.returncode,
+                "stdout": result.stdout,
+                "stderr": result.stderr,
+            }
+        role = request["role"]
+        self.calls.append(role)
+        evidence = put(
+            Path(kw["output_dir"]) / "own-check.log", "synthetic role observation\n"
+        )
+        status = {
+            "critic": "criticized",
+            "producer": "produced",
+            "reviewer": "approved",
+            "docwriter": "documented",
+            "explainer": "explained",
+        }.get(role, "approved")
+        package = {
+            "stage": role,
+            "status": status,
+            "spec": request["spec"],
+            "sdd_ref": request["task"],
+            "iteration": request["iteration"],
+            "provenance": {"model": request["model"]},
+            "artifact": str(evidence),
+            "evidence": [str(evidence)],
+            "target_files": request["target_files"],
+            "evidence_tree": self.e.source_snapshot(),
+        }
+        if role == "critic":
+            package.update(verdict=self.verdicts.get(role, "clean"), questions=[])
+            plan = importlib.import_module("admission").read_plan(self.f.load().text)
+            if plan:
+                package.update(
+                    verdict="partial",
+                    admission={"scope_sha256": request["admission_sha256"]},
+                    questions=[
+                        {
+                            "id": key,
+                            "question": "Open question",
+                            "answer_goes_to": "Stop-conditions",
+                        }
+                        for key in plan["blocked"]
+                    ],
+                )
+        plan = importlib.import_module("admission").read_plan(self.f.load().text)
+        if plan:
+            package["requirement_ids"] = plan["allowed"]
+        if role == "docwriter":
+            package["product_delta"] = None
+        if role == "explainer":
+            artifact = put(
+                Path(kw["output_dir"]) / "acceptance.md",
+                "# Result\nObserved requirement and independent check.\n",
+            )
+            package["artifact"] = str(artifact)
+        if self.change_before_result:
+            self.change_before_result(role)
+        return {"exit_code": 0, "stdout": json.dumps(package), "stderr": ""}
+
+    def approve(self, action):
+        state = self.e.status(self.f.change)
+        card = state["decision_card"]
+        if card["action"] != action:
+            raise AssertionError("test must approve the displayed decision")
+        record = {
+            "provenance": "user",
+            "decision": "approve",
+            "role": "user",
+            "author_id": "owner",
+            "transport_id": "fixture",
+            "record_id": "fixture-" + action,
+            "revision": "1",
+            "text": "Approved",
+            "card": card,
+        }
+        with patch("workflow_adapters.adapter_call", return_value=record):
+            decision = self.e.record_decision(self.f.change, "fixture-message")[
+                "decision_id"
+            ]
+        return self.e.resume(self.f.change, decision)
+
+
+class NativeWorkflow(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="aef-native-")
+        self.addCleanup(self.tmp.cleanup)
+        self.f = Fixture(self.tmp.name)
+
+    def test_contract_sources(self):
+        """NW-1: one full INT, exact pinned source and shared INT without a copy."""
+        c = self.f.load()
+        self.assertEqual(len(c.requirements), 1)
+        self.assertEqual(c.requirements[0]["id"], "REQ-1")
+        self.assertEqual(c.sources[0]["ref"], self.f.source)
+        self.assertIn("Architecture", c.fields)
+        self.assertEqual(
+            c.intent["Цель"], "Пользователь получает подтверждённый результат."
+        )
+        put(
+            self.f.root / "intents/shared.md",
+            self.f.proposal.read_text().split("## Problem")[0],
+        )
+        git(self.f.root, "add", "intents/shared.md")
+        git(self.f.root, "commit", "-qm", "shared intent")
+        ref = (
+            "repo:intents/shared.md@" + git(self.f.root, "rev-parse", "HEAD") + "#цель"
+        )
+        original = self.f.proposal.read_text()
+        self.f.proposal.write_text(
+            "# Feature\n"
+            + meta()
+            + "Owner: Owner One\nНамерение: `"
+            + ref
+            + "`\n## Problem"
+            + original.split("## Problem", 1)[1]
+        )
+        self.f.spec.write_text(self.f.spec.read_text().replace(self.f.source, ref))
+        c = self.f.load()
+        self.assertEqual(
+            c.intent["Цель"], "Пользователь получает подтверждённый результат."
+        )
+        self.assertEqual(c.sources[0]["ref"], ref)
+        self.assertFalse(list(self.f.root.rglob("*generated*sdd*")))
+
+    def test_invalid_contract(self):
+        """NW-2: otherwise valid input, one independent defect at a time."""
+        self.f.load()
+        cases = [
+            (self.f.tasks, "R2", "R9"),
+            (self.f.design, "Один обработчик возвращает заданный результат.", "TODO"),
+            (
+                self.f.design,
+                "| E1 | module | src/feature.py | Обработчик |",
+                "not an inventory",
+            ),
+            (
+                self.f.tasks,
+                "## Autonomy Level",
+                "## Autonomy Level\nR1\n## Autonomy Level",
+            ),
+            (self.f.spec, "#цель", "#missing-fragment"),
+        ]
+        for p, old, new in cases:
+            raw = p.read_text()
+            with self.subTest(new=new):
+                p.write_text(raw.replace(old, new))
+                with self.assertRaises(ValueError):
+                    self.f.load()
+            p.write_text(raw)
+        raw = self.f.design.read_text()
+        external = put(Path(self.tmp.name) / "external.md", raw)
+        self.f.design.unlink()
+        self.f.design.symlink_to(external)
+        with self.assertRaises(ValueError):
+            self.f.load()
+
+    def test_no_silent_requirement_loss(self):
+        """NW-2: an extra malformed requirement or second ID cannot disappear from the contract."""
+        original = self.f.spec.read_text()
+        malformed = original.split("### Requirement:", 1)[1].replace("REQ-1", "REQ-2")
+        self.f.spec.write_text(original + "\n### Requirement " + malformed)
+        with self.assertRaises(ValueError):
+            self.f.load()
+        self.f.spec.write_text(original.replace("ID: REQ-1", "ID: REQ-1\nID: REQ-2"))
+        with self.assertRaises(ValueError):
+            self.f.load()
+        self.f.spec.write_text(original + "\n### Requirement:" + malformed)
+        with self.assertRaises(ValueError):
+            self.f.load()
+
+    def test_freshness_scopes(self):
+        """NW-6: progress is not a new contract, changed obligation is."""
+        first = self.f.load()
+        raw = self.f.tasks.read_text()
+        self.f.tasks.write_text(raw.replace("[ ]", "[x]"))
+        second = self.f.load()
+        self.assertEqual(first.contract_hash, second.contract_hash)
+        self.assertNotEqual(first.material_hash, second.material_hash)
+        self.f.tasks.write_text(
+            raw.replace("Добавить обработчик.", "Добавить другой обработчик.")
+        )
+        self.assertNotEqual(first.contract_hash, self.f.load().contract_hash)
+        self.f.tasks.write_text(raw + "\n## Unexpected\nA new condition\n")
+        self.assertNotEqual(first.contract_hash, self.f.load().contract_hash)
+
+    def test_state_recovery(self):
+        """NW-3: durable state and pre-contract rejection without a dispatch."""
+        e = self.f.engine()
+        state = e.status(self.f.change)
+        self.assertEqual(state["state"], "blocked")  # unactivated installation
+        self.assertEqual(state["role_launches"], 0)
+        state = e.next(self.f.change)
+        self.assertEqual(state["role_launches"], 0)
+        self.assertEqual(e.status(self.f.change)["execution_id"], state["execution_id"])
+        with self.assertRaisesRegex(ValueError, "PRE-CONTRACT"):
+            e.receive(self.f.change, {"stage": "breakdown", "status": "drafted"})
+
+    def test_failure_classes(self):
+        """NW-4: infrastructure failure cannot become a substantive critic result."""
+        m = importlib.import_module("workflow_runtime")
+        self.assertEqual(m.failure_class(exit_code=127, package=None), "launch-failed")
+        self.assertEqual(
+            m.failure_class(exit_code=1, package=None, rate_limited=True),
+            "rate-limited",
+        )
+        self.assertEqual(m.failure_class(exit_code=0, package=None), "missing-package")
+        self.assertEqual(m.failure_class(exit_code=None, package=None), "interrupted")
+
+    def test_receipt_binding(self):
+        """NW-5: receipt forgery, changed logs and foreign actors cannot pass."""
+        j = importlib.import_module("workflow_journal")
+        store = j.Store(self.f.root, self.f.store, "01-feature")
+        result = {
+            "execution_id": "e1",
+            "actor": "reviewer",
+            "inputs_hash": "input",
+            "exit_code": 0,
+        }
+        receipt = store.observe("execution-completed", result, {"stdout": b"own check"})
+        self.assertEqual(
+            store.verify_receipt(receipt, actor="reviewer", inputs_hash="input")[
+                "exit_code"
+            ],
+            0,
+        )
+        for actor, inputs in [("producer", "input"), ("reviewer", "old")]:
+            with self.assertRaises(ValueError):
+                store.verify_receipt(receipt, actor=actor, inputs_hash=inputs)
+        forged = copy.deepcopy(receipt)
+        forged["event_hash"] = "0" * 64
+        with self.assertRaises(ValueError):
+            store.verify_receipt(forged, actor="reviewer", inputs_hash="input")
+        (store.path / "blobs" / receipt["blobs"]["stdout"]).write_bytes(b"forged")
+        with self.assertRaises(ValueError):
+            store.verify_receipt(receipt, actor="reviewer", inputs_hash="input")
+
+    def test_owner_provenance(self):
+        """NW-7: exact human source, author identity and subject are required."""
+        m = importlib.import_module("workflow_policy")
+        card = {
+            "owner_id": "Owner One",
+            "action": "accept",
+            "scope": ["REQ-1"],
+            "subject_hash": "a" * 64,
+        }
+        record = {
+            "provenance": "user",
+            "decision": "approve",
+            "role": "user",
+            "author_id": "owner",
+            "transport_id": "fixture",
+            "record_id": "message1",
+            "revision": "1",
+            "text": "Approved",
+            "card": card,
+        }
+        self.assertEqual(
+            m.validate_decision(record, card, self.f.config["authorities"])[
+                "record_id"
+            ],
+            "message1",
+        )
+        for key, value in [
+            ("provenance", "delegation"),
+            ("decision", "reject"),
+            ("decision", None),
+            ("role", "assistant"),
+            ("author_id", "other"),
+            ("text", ""),
+        ]:
+            bad = copy.deepcopy(record)
+            bad[key] = value
+            with self.assertRaises(ValueError):
+                m.validate_decision(bad, card, self.f.config["authorities"])
+        bad = copy.deepcopy(record)
+        bad["card"]["subject_hash"] = "b" * 64
+        with self.assertRaises(ValueError):
+            m.validate_decision(bad, card, self.f.config["authorities"])
+
+    def test_exception_policy(self):
+        """NW-8: risk permission does not turn a failed check into a success."""
+        m = importlib.import_module("workflow_policy")
+        subject = {
+            "action": "merge",
+            "subject_hash": "a" * 64,
+            "scope": ["REQ-1"],
+            "owner_id": "Owner One",
+        }
+        failed = {
+            "technical_verdict": "failed",
+            "failed": ["REQ-1"],
+            "mandatory_failed": [],
+            "critical": False,
+            "irreversible": False,
+        }
+        self.assertFalse(m.evaluate_gate(failed, subject, [], None)["allowed"])
+        policy = [
+            {
+                "requirement_id": "REQ-1",
+                "action": "merge",
+                "owner_id": "Owner One",
+                "conditions": ["REQ-2"],
+                "debt_ref": "D1",
+            }
+        ]
+        decision = {
+            "verified": True,
+            "card": subject,
+            "debt": {"status": "open", "ref": "D1"},
+            "conditions": {"REQ-2": True},
+        }
+        result = m.evaluate_gate(failed, subject, policy, decision)
+        self.assertTrue(result["allowed"])
+        self.assertEqual(result["technical_verdict"], "failed")
+        red = dict(failed, mandatory_failed=["gate"])
+        self.assertFalse(m.evaluate_gate(red, subject, policy, decision)["allowed"])
+        release = dict(subject, action="release")
+        self.assertFalse(m.evaluate_gate(failed, release, policy, decision)["allowed"])
+
+    def test_isolation_admission(self):
+        """NW-9: a synthetic adapter cannot assert real installation protection."""
+        e = self.f.engine()
+        result = e.doctor("product")
+        self.assertFalse(result["active"])
+        self.assertFalse(result["verified"])
+        with self.assertRaises(ValueError):
+            e.activate("product", {"verified": True})
+        self.assertEqual(e.next(self.f.change)["role_launches"], 0)
+
+    def test_partial_archive_gate(self):
+        """NW-10: direct archive and removed partial block cannot bypass full admission."""
+        e = self.f.engine()
+        with self.assertRaises(ValueError):
+            e.archive(self.f.change)
+        # No prior full admission: deleting a partial block still does not create one.
+        self.assertTrue(self.f.change.exists())
+        r = subprocess.run(
+            [
+                sys.executable,
+                str(KIT / ".claude/chain/openspec.py"),
+                "archive",
+                "01-feature",
+            ],
+            cwd=self.f.root,
+            env=dict(os.environ, OPENSPEC_DIR=str(self.f.root / "openspec")),
+            capture_output=True,
+            text=True,
+        )
+        self.assertNotEqual(r.returncode, 0)
+        self.assertTrue(self.f.change.exists())
+
+    def test_durable_audit(self):
+        """NW-11: worktree namespacing and immutable bytes survive checkout deletion."""
+        j = importlib.import_module("workflow_journal")
+        s = j.Store(self.f.root, self.f.store, "01-feature")
+        r = s.observe(
+            "execution-completed",
+            {"actor": "reviewer", "inputs_hash": "x", "exit_code": 0},
+            {"stdout": b"evidence"},
+        )
+        other = Path(self.tmp.name) / "other"
+        git(self.f.root, "worktree", "add", "--detach", str(other), "HEAD")
+        t = j.Store(other, self.f.store, "01-feature")
+        self.assertNotEqual(s.path, t.path)
+        exported = s.export()
+        shutil.rmtree(self.f.root)
+        self.assertTrue(j.verify_export(exported))
+        self.assertEqual(
+            s.verify_receipt(r, actor="reviewer", inputs_hash="x")["exit_code"], 0
+        )
+
+    def test_end_to_end_archive(self):
+        """NW-12: archive transaction recovery publishes one prepared revision."""
+        j = importlib.import_module("workflow_journal")
+        s = j.Store(self.f.root, self.f.store, "01-feature")
+        target = put(self.f.root / "openspec/specs/feature/spec.md", "old fact\n")
+        changes = {str(target): b"new fact\n"}
+        with self.assertRaisesRegex(RuntimeError, "injected"):
+            s.transaction("archive", changes, fail_after=1)
+        self.assertTrue(s.pending_transaction())
+        s.recover_transaction()
+        self.assertEqual(target.read_text(), "new fact\n")
+        self.assertFalse(s.pending_transaction())
+        s.transaction("archive", changes)
+        self.assertEqual(target.read_text(), "new fact\n")
+
+    def test_single_explanation_source(self):
+        """UT-3. One role template and exact observed bytes at the human gate."""
+        template = "openspec/schemas/aef/templates/acceptance.md"
+        route = importlib.import_module("route")
+        for source in (route.PROMPT_EXPLAINER, (KIT / ".claude/agents/explainer.md").read_text(),
+                       (KIT / ".claude/skills/change-brief/SKILL.md").read_text()):
+            self.assertIn(template, source)
+            self.assertNotIn("templates/change-brief.md", source)
+        engine = self.f.engine()
+        execution = SyntheticExecution(self.f, engine)
+        published = self.f.change / "acceptance.md"
+        with (patch.object(engine, "doctor", return_value={"active": True}),
+              patch("workflow_runtime.run_protected", side_effect=execution.run)):
+            engine.next(self.f.change, target_files=["src/feature.py"])
+            execution.approve("architecture")
+            for role in ("producer", "reviewer", "docwriter", "explainer"):
+                self.assertFalse(published.exists())
+                state = engine.next(self.f.change)
+                self.assertEqual(execution.calls[-1], role)
+            self.assertEqual(state["decision_action"], "accept")
+            outputs = list((engine.store(self.f.change).path / "outputs").rglob("acceptance.md"))
+            self.assertEqual(len(outputs), 1)
+            self.assertEqual(published.read_bytes(), outputs[0].read_bytes())
+            with self.assertRaises(ValueError):
+                engine.archive(self.f.change)
+
+    def test_full_lifecycle(self):
+        """NW-3/5/10/12: native route to archive with human gates, exact observations and recovery."""
+        e = self.f.engine()
+        synthetic = SyntheticExecution(self.f, e)
+        # Injection is deliberately confined to this test, never to the production CLI.
+        with (
+            patch.object(e, "doctor", return_value={"active": True}),
+            patch("workflow_runtime.run_protected", side_effect=synthetic.run),
+        ):
+            state = e.next(self.f.change, target_files=["src/feature.py"])
+            self.assertEqual(state["state"], "waiting", state)
+            self.assertEqual(synthetic.calls, ["critic"])
+            e.next(self.f.change)
+            self.assertEqual(synthetic.calls, ["critic"])
+            synthetic.approve("architecture")
+            for expected in ("producer", "reviewer", "docwriter", "explainer"):
+                state = e.next(self.f.change)
+                self.assertEqual(synthetic.calls[-1], expected, state)
+            self.assertEqual(state["state"], "waiting", state)
+            self.assertEqual(state["decision_action"], "accept")
+            with self.assertRaises(ValueError):
+                e.archive(self.f.change)
+            e.verify(self.f.change)
+            synthetic.approve("accept")
+            state = e.archive(self.f.change)
+            self.assertEqual(state["state"], "complete")
+            self.assertFalse(self.f.change.exists())
+            self.assertIn(
+                "REQ-1", (self.f.root / "openspec/specs/feature/spec.md").read_text()
+            )
+            self.assertEqual(e.archive(self.f.change), state)
+            self.assertEqual(e.next(self.f.change), state)
+            self.assertEqual(len(synthetic.calls), 5)
+
+    def test_reviewer_cannot_mutate_author_file(self):
+        """NW-9: observed reviewer writes block transition even for author-dirty files."""
+        e = self.f.engine()
+        synthetic = SyntheticExecution(self.f, e)
+        with (
+            patch.object(e, "doctor", return_value={"active": True}),
+            patch("workflow_runtime.run_protected", side_effect=synthetic.run),
+        ):
+            e.next(self.f.change, target_files=["src/feature.py"])
+            synthetic.approve("architecture")
+            e.next(self.f.change)
+            synthetic.change_before_result = lambda role: put(
+                self.f.root / "src/feature.py", "changed by reviewer\n"
+            )
+            with self.assertRaisesRegex(ValueError, "write outside"):
+                e.next(self.f.change)
+
+    def test_native_partial_lifecycle(self):
+        """NW-10: partial flows through reviewer and stops before knowledge or full acceptance."""
+        extra = (
+            self.f.spec.read_text()
+            .split("### Requirement:", 1)[1]
+            .replace("Return result", "Later result")
+            .replace("REQ-1", "REQ-2")
+        )
+        self.f.spec.write_text(self.f.spec.read_text() + "\n### Requirement:" + extra)
+        plan = {
+            "allowed": ["REQ-1"],
+            "blocked": {"Q1": ["REQ-2"]},
+            "stop_when": "Work depends on Q1",
+        }
+        raw = self.f.tasks.read_text()
+        block = "\n```aef-admission\n" + json.dumps(plan) + "\n```\n"
+        self.f.tasks.write_text(raw.replace("## Evidence", block + "## Evidence"))
+        e = self.f.engine()
+        synthetic = SyntheticExecution(self.f, e)
+        with (
+            patch.object(e, "doctor", return_value={"active": True}),
+            patch("workflow_runtime.run_protected", side_effect=synthetic.run),
+        ):
+            state = e.next(self.f.change, target_files=["src/feature.py"])
+            self.assertEqual(state["state"], "waiting", state)
+            synthetic.approve("architecture")
+            e.next(self.f.change)
+            state = e.next(self.f.change)
+            self.assertEqual(state["reason"], "PARTIAL-COMPLETE", state)
+            self.assertEqual(state["next_action"], "revise-contract")
+            self.assertNotIn("decision_card", e.status(self.f.change))
+            with self.assertRaisesRegex(ValueError, "no fresh"):
+                e.record_decision(self.f.change, "irrelevant")
+            self.assertEqual(synthetic.calls, ["critic", "producer", "reviewer"])
+            with self.assertRaises(ValueError):
+                e.archive(self.f.change)
+            self.f.tasks.write_text(raw)
+            with self.assertRaises(ValueError):
+                e.archive(self.f.change)
+            self.assertEqual(e.next(self.f.change)["state"], "blocked")
+
+    def test_native_archive_recovery(self):
+        """NW-12: a crash after one file is recoverable without rerunning a role or accepting twice."""
+        e = self.f.engine()
+        synthetic = SyntheticExecution(self.f, e)
+        j = importlib.import_module("workflow_journal")
+        with (
+            patch.object(e, "doctor", return_value={"active": True}),
+            patch("workflow_runtime.run_protected", side_effect=synthetic.run),
+        ):
+            e.next(self.f.change, target_files=["src/feature.py"])
+            synthetic.approve("architecture")
+            for _ in range(4):
+                e.next(self.f.change)
+            synthetic.approve("accept")
+            store = e.store(self.f.change)
+            original = store._apply_transaction
+            with patch.object(
+                store,
+                "_apply_transaction",
+                side_effect=lambda tx, fail_after=None: original(tx, 1),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "injected"):
+                    e.archive(self.f.change)
+            self.assertTrue(store.pending_transaction())
+            state = e.archive(self.f.change)
+            self.assertEqual(state["state"], "complete")
+            self.assertTrue(j.verify_export(state["audit"]))
+            self.assertEqual(len(synthetic.calls), 5)
+
+    def test_changed_code_and_failed_recheck(self):
+        """NW-6: stale code and a later failed check each revoke the acceptance prerequisite."""
+        e = self.f.engine()
+        synthetic = SyntheticExecution(self.f, e)
+        with (
+            patch.object(e, "doctor", return_value={"active": True}),
+            patch("workflow_runtime.run_protected", side_effect=synthetic.run),
+        ):
+            e.next(self.f.change, target_files=["src/feature.py"])
+            synthetic.approve("architecture")
+            for _ in range(4):
+                e.next(self.f.change)
+            c = self.f.load()
+            state = e._state(e.store(self.f.change))
+            e.require_full_result(c, state)
+            path = self.f.root / "src/feature.py"
+            old = path.read_text()
+            path.write_text(old + "# changed\n")
+            self.assertEqual(e.status(self.f.change)["state"], "blocked")
+            with self.assertRaises(ValueError):
+                e.require_full_result(c, state)
+            path.write_text(old)
+            with patch(
+                "workflow_runtime.run_protected",
+                return_value={"exit_code": 1, "stdout": "failed", "stderr": ""},
+            ):
+                e.verify(self.f.change)
+            with self.assertRaisesRegex(ValueError, "checks"):
+                e.require_full_result(c, state)
+
+    def test_review_findings_contract_and_recovery(self):
+        """R1-1/2/5/6: invalid inputs stop, corrected code can receive a new review."""
+        raw = self.f.tasks.read_text()
+        self.f.tasks.write_text(raw.split("## Work")[0])
+        with self.assertRaisesRegex(ValueError, "Work"):
+            self.f.load()
+        self.f.tasks.write_text(raw)
+        design = self.f.design.read_text()
+        self.f.design.write_text(design + "\n## Цель\nDuplicate INT\n")
+        with self.assertRaisesRegex(ValueError, "misplaced"):
+            self.f.load()
+        self.f.design.write_text(design)
+        spec = self.f.spec.read_text()
+        self.f.spec.write_text(
+            spec.replace(
+                "tests/feature.py::test_result", "tests/missing.py::absent_case"
+            )
+        )
+        with self.assertRaisesRegex(ValueError, "unresolved Test"):
+            self.f.load()
+        self.f.spec.write_text(spec)
+
+    def test_changed_code_can_be_reviewed_again(self):
+        """R1-2: renewed independent review does not repeat critique or production."""
+        e = self.f.engine()
+        actor = SyntheticExecution(self.f, e)
+        with (
+            patch.object(e, "doctor", return_value={"active": True}),
+            patch("workflow_runtime.run_protected", side_effect=actor.run),
+        ):
+            e.next(self.f.change, target_files=["src/feature.py"])
+            actor.approve("architecture")
+            for _ in range(4):
+                e.next(self.f.change)
+            code = self.f.root / "src/feature.py"
+            code.write_text(code.read_text() + "# corrected after review\n")
+            self.assertEqual(e.status(self.f.change)["next_action"], "verify")
+            e.verify(self.f.change)
+            self.assertEqual(e.status(self.f.change)["next_action"], "reviewer")
+            for _ in range(3):
+                e.next(self.f.change)
+            self.assertEqual(e.status(self.f.change)["reason"], "acceptance required")
+            actor.approve("accept")
+            self.assertEqual(e.archive(self.f.change)["state"], "complete")
+            self.assertEqual(actor.calls.count("critic"), 1)
+            self.assertEqual(actor.calls.count("producer"), 1)
+            self.assertEqual(actor.calls.count("reviewer"), 2)
+
+    def test_interrupted_observation_recovery(self):
+        """R1-1: reconcile observes the same execution, it never runs the role again."""
+        e = self.f.engine()
+        actor = SyntheticExecution(self.f, e)
+        remembered = {}
+
+        def lost(config, command, request, **kw):
+            remembered.update(
+                result=actor.run(config, command, request, **kw), request=request
+            )
+            raise subprocess.TimeoutExpired(command, 1)
+
+        with (
+            patch.object(e, "doctor", return_value={"active": True}),
+            patch("workflow_runtime.run_protected", side_effect=lost),
+        ):
+            result = e.next(self.f.change, target_files=["src/feature.py"])
+            self.assertEqual(result["state"], "interrupted")
+            self.assertEqual(e.next(self.f.change)["state"], "interrupted")
+            with patch(
+                "workflow_runtime.adapter_call",
+                return_value={
+                    "execution_id": result["execution_id"],
+                    "request_hash": "wrong",
+                    **remembered["result"],
+                },
+            ):
+                with self.assertRaisesRegex(ValueError, "observation"):
+                    e.verify(self.f.change)
+            digest = importlib.import_module("change_contract").digest
+            observed = {
+                "execution_id": result["execution_id"],
+                "request_hash": digest(remembered["request"]),
+                **remembered["result"],
+            }
+            with patch("workflow_runtime.adapter_call", return_value=observed):
+                e.verify(self.f.change)
+            self.assertEqual(e.status(self.f.change)["state"], "interrupted")
+            actor.approve("resume")
+            self.assertEqual(
+                e.status(self.f.change)["reason"], "architecture approval required"
+            )
+            self.assertEqual(actor.calls, ["critic"])
+
+    def test_recovery_only_offers_usable_decisions(self):
+        """R2-1: unknown outcomes stay observable, missing/invalid packages stay blocked."""
+        e = self.f.engine()
+        actor = SyntheticExecution(self.f, e)
+        with (
+            patch.object(e, "doctor", return_value={"active": True}),
+            patch(
+                "workflow_runtime.run_protected",
+                side_effect=subprocess.TimeoutExpired("role", 1),
+            ),
+        ):
+            e.next(self.f.change, target_files=["src/feature.py"])
+            self.assertNotIn("decision_card", e.status(self.f.change))
+            store = e.store(self.f.change)
+            started = store.latest("execution-started")
+            request = json.loads(store.blob(started["blobs"]["request"]))
+            digest = importlib.import_module("change_contract").digest
+            for code, stdout, expected in (
+                (None, "", "interrupted"),
+                (0, "", "blocked"),
+            ):
+                # Same unresolved attempt, two separately observed hypothetical outcomes.
+                state = e._state(store)
+                state.update(state="interrupted", decision_action=None)
+                e._save(store, state)
+                result = {
+                    "execution_id": request["execution_id"],
+                    "request_hash": digest(request),
+                    "exit_code": code,
+                    "stdout": stdout,
+                    "stderr": "",
+                }
+                with patch("workflow_runtime.adapter_call", return_value=result):
+                    e.verify(self.f.change)
+                state = e.status(self.f.change)
+                self.assertEqual(state["state"], expected)
+                self.assertNotIn("decision_card", state)
+                with self.assertRaisesRegex(ValueError, "no fresh"):
+                    e.record_decision(self.f.change, "irrelevant")
+                if code is None:
+                    self.assertEqual(state["next_action"], "verify")
+            state.update(state="running", supervisor_pid=99999999)
+            e._save(store, state)
+            # Discard the hypothetical completed receipt for a separate missing-supervisor state.
+            state["execution_id"] = "not-completed"
+            e._save(store, state)
+            with patch("workflow_runtime.os.kill", side_effect=ProcessLookupError):
+                self.assertNotIn("decision_card", e.status(self.f.change))
+                self.assertEqual(e.status(self.f.change)["next_action"], "verify")
+
+    def test_dead_supervisor_uses_displayed_decision(self):
+        """A stale decision_action must not replace the resume card shown by status."""
+        e = self.f.engine()
+        actor = SyntheticExecution(self.f, e)
+        with (
+            patch.object(e, "doctor", return_value={"active": True}),
+            patch("workflow_runtime.run_protected", side_effect=actor.run),
+        ):
+            e.next(self.f.change, target_files=["src/feature.py"])
+            actor.approve("architecture")
+            # Termination after recording the producer receipt but before applying its route result.
+            with patch.object(
+                e, "receive", side_effect=RuntimeError("crash before consume")
+            ):
+                with self.assertRaisesRegex(RuntimeError, "crash"):
+                    e.next(self.f.change)
+            store = e.store(self.f.change)
+            state = e._state(store)
+            self.assertEqual(state["decision_action"], "architecture")
+            state["supervisor_pid"] = 99999999
+            e._save(store, state)
+            visible = e.status(self.f.change)
+            self.assertEqual(visible["decision_card"]["action"], "resume")
+            record = {
+                "provenance": "user",
+                "decision": "approve",
+                "role": "user",
+                "author_id": "owner",
+                "transport_id": "fixture",
+                "record_id": "resume-original",
+                "revision": "1",
+                "text": "Resume observed result",
+                "card": visible["decision_card"],
+            }
+            with patch("workflow_adapters.adapter_call", return_value=record):
+                decision = e.record_decision(self.f.change, "original-user-message")[
+                    "decision_id"
+                ]
+            result = e.resume(self.f.change, decision)
+            self.assertEqual(result["next_action"], "reviewer")
+            self.assertEqual(actor.calls, ["critic", "producer"])
+
+    def test_malformed_provenance_is_blocked(self):
+        """An invalid role packet must block, not crash status or recovery."""
+        e = self.f.engine()
+        actor = SyntheticExecution(self.f, e)
+
+        def malformed(config, command, request, **kw):
+            result = actor.run(config, command, request, **kw)
+            package = json.loads(result["stdout"])
+            package["provenance"] = "invalid-object"
+            return dict(result, stdout=json.dumps(package))
+
+        with (
+            patch.object(e, "doctor", return_value={"active": True}),
+            patch("workflow_runtime.run_protected", side_effect=malformed),
+        ):
+            state = e.next(self.f.change, target_files=["src/feature.py"])
+            self.assertEqual(state["state"], "blocked")
+            self.assertNotIn("decision_card", e.status(self.f.change))
+            store = e.store(self.f.change)
+            state.update(state="running", supervisor_pid=99999999)
+            e._save(store, state)
+            self.assertEqual(e.status(self.f.change)["state"], "blocked")
+
+    def test_malformed_evidence_is_blocked(self):
+        """Malformed evidence is a rejected packet, not a lost supervisor."""
+        for index, value in enumerate(
+            (None, "report.log", [17], ["/missing-evidence.log"])
+        ):
+            folder = Path(self.tmp.name) / ("bad-evidence-" + str(index))
+            folder.mkdir()
+            fixture = Fixture(folder)
+            e = fixture.engine()
+            actor = SyntheticExecution(fixture, e)
+
+            def malformed(config, command, request, **kw):
+                result = actor.run(config, command, request, **kw)
+                package = json.loads(result["stdout"])
+                package["evidence"] = value
+                return dict(result, stdout=json.dumps(package))
+
+            with (
+                self.subTest(value=value),
+                patch.object(e, "doctor", return_value={"active": True}),
+                patch("workflow_runtime.run_protected", side_effect=malformed),
+            ):
+                result = e.next(fixture.change, target_files=["src/feature.py"])
+                self.assertEqual(result["state"], "blocked")
+                self.assertNotIn("decision_card", e.status(fixture.change))
+
+    def test_evidence_paths_checked_on_every_recovery_path(self):
+        """R5: completed output cannot bypass evidence confinement after a crash."""
+        for mode in ("normal", "reconcile"):
+            for kind in ("outside", "missing", "symlink"):
+                folder = Path(self.tmp.name) / (mode + "-" + kind)
+                folder.mkdir()
+                fixture = Fixture(folder)
+                e = fixture.engine()
+                actor = SyntheticExecution(fixture, e)
+                remembered = {}
+
+                def malformed(config, command, request, **kw):
+                    result = actor.run(config, command, request, **kw)
+                    package = json.loads(result["stdout"])
+                    output = Path(kw["output_dir"])
+                    outside = put(folder / "outside.log", "not role evidence\n")
+                    evidence = outside if kind == "outside" else output / "invalid.log"
+                    if kind == "symlink":
+                        evidence.symlink_to(outside)
+                    package["evidence"] = [str(evidence)]
+                    result["stdout"] = json.dumps(package)
+                    remembered.update(request=request, result=result)
+                    if mode == "reconcile":
+                        raise subprocess.TimeoutExpired("role", 1)
+                    return result
+
+                with (
+                    self.subTest(mode=mode, kind=kind),
+                    patch.object(e, "doctor", return_value={"active": True}),
+                    patch("workflow_runtime.run_protected", side_effect=malformed),
+                ):
+                    result = e.next(fixture.change, target_files=["src/feature.py"])
+                    if mode == "reconcile":
+                        digest = importlib.import_module("change_contract").digest
+                        observed = dict(
+                            remembered["result"],
+                            execution_id=remembered["request"]["execution_id"],
+                            request_hash=digest(remembered["request"]),
+                        )
+                        with patch(
+                            "workflow_runtime.adapter_call", return_value=observed
+                        ):
+                            result = e.verify(fixture.change)
+                    self.assertEqual(result["state"], "blocked")
+                    store = e.store(fixture.change)
+                    event = store.latest("execution-completed")
+                    package = json.loads(store.blob(event["blobs"]["stdout"]))
+                    receipt = {"event_hash": event["hash"], "blobs": event["blobs"]}
+                    with self.assertRaisesRegex(ValueError, "evidence"):
+                        e.receive(fixture.change, package, receipt)
+                    for state_name in ("running", "interrupted"):
+                        state = e._state(store)
+                        state.update(
+                            state=state_name,
+                            supervisor_pid=99999999,
+                            decision_action="resume",
+                        )
+                        e._save(store, state)
+                        events_before = store.events()
+                        visible = e.status(fixture.change)
+                        self.assertEqual(visible["state"], "blocked")
+                        self.assertNotIn("decision_card", visible)
+                        self.assertEqual(store.events(), events_before)
+                        with self.assertRaises(ValueError):
+                            e.record_decision(fixture.change, "irrelevant")
+                        with self.assertRaises(ValueError):
+                            e.resume(fixture.change, "irrelevant")
+                    self.assertEqual(actor.calls, ["critic"])
+                    self.assertIsNone(store.latest("package-consumed"))
+
+    def test_observed_package_raw_bytes(self):
+        """R1-4: a new receipt cannot redeliver different JSON bytes for the same execution."""
+        e = self.f.engine()
+        actor = SyntheticExecution(self.f, e)
+        with (
+            patch.object(e, "doctor", return_value={"active": True}),
+            patch("workflow_runtime.run_protected", side_effect=actor.run),
+        ):
+            e.next(self.f.change, target_files=["src/feature.py"])
+            store = e.store(self.f.change)
+            event = store.latest("execution-completed")
+            raw = store.blob(event["blobs"]["stdout"])
+            package = json.loads(raw)
+            receipt = {"event_hash": event["hash"], "blobs": event["blobs"]}
+            self.assertEqual(
+                e.receive(self.f.change, package, receipt)["state"], "waiting"
+            )
+            changed = json.dumps(package, indent=2).encode()
+            self.assertNotEqual(raw, changed)
+            data = dict(event["data"], package_hash=hashlib.sha256(changed).hexdigest())
+            other = store.observe(
+                "execution-completed", data, {"stdout": changed, "stderr": b""}
+            )
+            with self.assertRaisesRegex(ValueError, "different bytes"):
+                e.receive(self.f.change, package, other)
+
+    def test_native_route_plans(self):
+        """NW-3: native dispatch exposes the existing route decision without launching a process."""
+        import ast
+
+        route = importlib.import_module("route")
+        e = self.f.engine()
+        c = self.f.load()
+        store = e.store(self.f.change)
+        e._save(store, {"state": "ready", "profile": "product"})
+        # This matrix tests selection, while lifecycle tests exercise actual admission and receipts.
+        matrix = [
+            ("producer", "produced", "reviewer"),
+            ("reviewer", "approved", "nfr"),
+            ("nfr", "approved", "conformance"),
+            ("conformance", "approved", "security"),
+            ("security", "approved", "docwriter"),
+            ("docwriter", "documented", "explainer"),
+            ("reviewer", "rejected", "producer"),
+            ("nfr", "rejected", "producer"),
+            ("producer", "paused", None),
+            ("security", "escalated", None),
+            ("unexpected", "approved", None),
+        ]
+        for stage, status, expected in matrix:
+            package = {
+                "stage": stage,
+                "status": status,
+                "spec": self.f.change.name,
+                "sdd_ref": str(self.f.change.relative_to(self.f.root)),
+                "iteration": 1,
+                "artifact": "fixture",
+                "evidence": ["fixture"],
+                "provenance": {"model": "fixture"},
+                "product_delta": None,
+            }
+            ctx = e._context(c, store, package, {})
+            ctx.cfg["SPECIALIST_GATES"] = "nfr conformance security"
+            ctx.cfg["CHAIN_MAX_DISPATCH"] = "100"
+            with (
+                patch.object(route, "check_scope_lock"),
+                patch.object(route, "check_kb_readonly"),
+                patch.object(route, "check_evidence"),
+                patch.object(route, "check_evidence_tree"),
+                patch.object(route, "check_partial_result"),
+                patch.object(route, "check_critic_input"),
+            ):
+                try:
+                    route.route(ctx)
+                except route.StopChain:
+                    pass
+            self.assertEqual(
+                ctx.plan["stage"] if ctx.plan else None, expected, (stage, status)
+            )
+        tree = ast.parse((KIT / ".claude/chain/workflow_runtime.py").read_text())
+        # The runtime must not introduce a stage-pair dispatch table alongside route.
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Dict):
+                self.assertFalse(
+                    any(
+                        isinstance(key, ast.Tuple)
+                        and len(key.elts) == 2
+                        and all(
+                            isinstance(x, ast.Constant)
+                            and x.value
+                            in (
+                                "producer",
+                                "reviewer",
+                                "approved",
+                                "rejected",
+                                "produced",
+                            )
+                            for x in key.elts
+                        )
+                        for key in node.keys
+                        if key
+                    )
+                )
+
+    def test_running_and_ceilings_do_not_launch(self):
+        """NW-4/15: repeated next while running and exhausted dispatch budget launch no role."""
+        e = self.f.engine()
+        synthetic = SyntheticExecution(self.f, e)
+        with (
+            patch.object(e, "doctor", return_value={"active": True}),
+            patch("workflow_runtime.run_protected", side_effect=synthetic.run),
+        ):
+            e.prepare(self.f.change, "product", ["src/feature.py"])
+            s = e.store(self.f.change)
+            state = e._state(s)
+            state.update(
+                state="running", supervisor_pid=os.getpid(), execution_id="running"
+            )
+            e._save(s, state)
+            for _ in range(2):
+                self.assertEqual(e.next(self.f.change)["state"], "running")
+            self.assertEqual(synthetic.calls, [])
+            state.update(state="ready", role_launches=12)
+            e._save(s, state)
+            self.assertEqual(e.next(self.f.change)["reason"], "dispatch ceiling")
+            self.assertEqual(synthetic.calls, [])
+
+    def test_scoped_exception_retains_failed_result(self):
+        """NW-8: an observed failure needs an exact human exception and current open debt."""
+        extra = (
+            self.f.spec.read_text()
+            .split("### Requirement:", 1)[1]
+            .replace("Return result", "Condition")
+            .replace("REQ-1", "REQ-2")
+        )
+        self.f.spec.write_text(self.f.spec.read_text() + "\n### Requirement:" + extra)
+        self.f.config["profiles"]["product"]["checks"] = [
+            {
+                "requirement_ids": ["REQ-1"],
+                "argv": [sys.executable, "-c", "raise SystemExit(1)"],
+            },
+            {
+                "requirement_ids": ["REQ-2"],
+                "argv": [sys.executable, "-c", 'print("condition passed")'],
+            },
+        ]
+        self.f.config["exceptions"] = [
+            {
+                "requirement_id": "REQ-1",
+                "action": "archive",
+                "owner_id": "Owner One",
+                "conditions": ["REQ-2"],
+                "debt_ref": "fixture:debt",
+            }
+        ]
+        self.f.save_config()
+        e = self.f.engine()
+        actor = SyntheticExecution(self.f, e)
+        with (
+            patch.object(e, "doctor", return_value={"active": True}),
+            patch("workflow_runtime.run_protected", side_effect=actor.run),
+        ):
+            e.next(self.f.change, target_files=["src/feature.py"])
+            actor.approve("architecture")
+            for _ in range(4):
+                e.next(self.f.change)
+            state = e._state(e.store(self.f.change))
+            c = self.f.load()
+            with self.assertRaises(ValueError):
+                e.require_full_result(c, state)
+            with self.assertRaisesRegex(ValueError, "differs"):
+                e.action_admission(
+                    self.f.change,
+                    "archive",
+                    {"technical_verdict": "passed", "failed": []},
+                )
+            card = e.action_admission(self.f.change, "archive")["decision_card"]
+            record = {
+                "record_id": "risk",
+                "revision": "1",
+                "text": "Allow this risk",
+                "role": "user",
+                "provenance": "user",
+                "decision": "approve",
+                "author_id": "owner",
+                "transport_id": "fixture",
+                "card": card,
+            }
+            debt = {
+                "record_id": "debt",
+                "revision": "1",
+                "text": "Correct the condition",
+                "ref": "fixture:debt",
+                "owner_id": "Owner One",
+                "status": "open",
+            }
+            with (
+                patch("workflow_adapters.adapter_call", return_value=record),
+                patch("workflow_adapters.resolve_debt", return_value=debt),
+            ):
+                result = e.action_admission(
+                    self.f.change, "archive", source="risk-source"
+                )
+                self.assertTrue(result["allowed"])
+                self.assertEqual(result["technical_verdict"], "failed")
+                e.require_full_result(c, state)
+                actor.approve("accept")
+                self.assertEqual(e.archive(self.f.change)["state"], "complete")
+
+    def test_wrapper_is_bound_to_project_root(self):
+        """NW-9/13: a relative installed wrapper resolves from root and cannot be an author target."""
+        wrapper = self.f.root / "src/actor.py"
+        wrapper.write_bytes((Path(self.tmp.name).resolve() / "adapter.py").read_bytes())
+        wrapper.chmod(0o755)
+        env = self.f.root / ".claude/chain/chain.env"
+        env.write_text(
+            env.read_text().replace(
+                str(Path(self.tmp.name).resolve() / "adapter.py"), "src/actor.py"
+            )
+        )
+        e = self.f.engine()
+        self.assertEqual(e.wrapper_path("src/actor.py"), str(wrapper))
+        with patch.object(e, "doctor", return_value={"active": True}):
+            with self.assertRaises(ValueError):
+                e.prepare(self.f.change, "product", ["src/actor.py"])
+            self.assertEqual(
+                e.prepare(self.f.change, "product", ["src/feature.py"])["state"],
+                "ready",
+            )
+
+    def test_model_call_budget(self):
+        """NW-15: administrative operations are local and do not spawn a role."""
+        e = self.f.engine()
+        for _ in range(3):
+            self.assertEqual(e.status(self.f.change)["role_launches"], 0)
+            self.assertEqual(e.next(self.f.change)["role_launches"], 0)
+            self.assertFalse(e.doctor("product")["active"])
+        with self.assertRaises(ValueError):
+            e.resume(self.f.change, "made-up")
+        self.assertEqual(e.status(self.f.change)["role_launches"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

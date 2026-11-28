@@ -1,0 +1,38 @@
+name: aef
+version: 1
+description: Один комплект намерения, требований и приёмки
+artifacts:
+  - id: proposal
+    generates: "proposal.md"
+    description: "proposal: самостоятельный раздел комплекта AEF"
+    template: proposal.md
+    instruction: "Заполни шаблон. Наличие файлов не подтверждает проверку содержания и решение Owner."
+    requires: []
+  - id: specs
+    generates: "specs/*/spec.md"
+    description: "spec: самостоятельный раздел комплекта AEF"
+    template: spec.md
+    instruction: "Заполни шаблон. Наличие файлов не подтверждает проверку содержания и решение Owner."
+    requires: ['proposal']
+  - id: design
+    generates: "design.md"
+    description: "design: самостоятельный раздел комплекта AEF"
+    template: design.md
+    instruction: "Заполни шаблон. Наличие файлов не подтверждает проверку содержания и решение Owner."
+    requires: ['proposal']
+  - id: tasks
+    generates: "tasks.md"
+    description: "tasks: самостоятельный раздел комплекта AEF"
+    template: tasks.md
+    instruction: "Заполни шаблон. Наличие файлов не подтверждает проверку содержания и решение Owner."
+    requires: ['specs', 'design']
+  - id: acceptance
+    generates: "acceptance.md"
+    description: "acceptance: самостоятельный раздел комплекта AEF"
+    template: acceptance.md
+    instruction: "Заполни шаблон. Наличие файлов не подтверждает проверку содержания и решение Owner."
+    requires: ['tasks']
+apply:
+  requires: [tasks]
+  tracks: tasks.md
+  instruction: "Исполняй через aef.py. Критика, архитектурное решение, независимое ревью и приёмка обязательны."
