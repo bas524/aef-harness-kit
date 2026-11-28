@@ -79,7 +79,7 @@ For acceptance, read the `acceptance.md` produced near the end of the workflow a
 
 ## Try the workflow with a storage charge
 
-An accountant needs the daily storage charge. At 3 GiB-hours and 20 kopecks per GiB-hour, the expected charge is 60 kopecks. Run the commands below from the **kit root**. You need Git and Python 3.10 or later. The example script creates the `run` directory.
+An accountant needs the total storage charge for the day. A customer stored 3 GiB for one hour at 20 cents per GiB-hour, so the charge should be 60 cents. The sample files and terminal output are in Russian. Look for `REQ-1` and the result `3 × 20 = 60`. Run the commands below from the **kit root**. You need Git and Python 3.10 or later. The example script creates the `run` directory.
 
 ```bash
 DEMO=$(mktemp -d)

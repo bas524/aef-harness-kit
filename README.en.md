@@ -4,7 +4,9 @@
 
 Build software with the *Agentic Engineering Framework*. A team describes a change in OpenSpec, a producer implements it, and an independent reviewer checks the result. Once the owner accepts the change, the repository holds the code, its test and the accepted capability specification.
 
-## 🚀 Try one storage charge
+## 🚀 Try a simple example
+
+Suppose you’re adding a daily charge to a file storage service. Storing 1 GiB for an hour costs 20 cents. A customer who stores 3 GiB for one hour should be charged **60 cents**.
 
 You need Bash, Git and Python 3.10 or later. Clone the public reader kit and run the example locally. The example does not require a model account.
 
@@ -14,7 +16,7 @@ cd aef-harness-kit
 bash tests/native_example.sh
 ```
 
-At 20 kopecks per GiB-hour, 3 GiB-hours of storage cost **60 kopecks**. The check opens a fresh clone of the example component and follows the accepted requirement to its test and the function that computes the charge.
+The script creates a sample project and opens a fresh clone. It follows the link in the accepted requirement and runs the test. The test calls the billing function and checks that it returns 60. Look for `3 × 20 = 60` in the Russian output.
 
 | What do you want to do? | Start here |
 |---|---|
