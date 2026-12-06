@@ -4,6 +4,8 @@
 
 Build software with the *Agentic Engineering Framework*. A team describes a change in OpenSpec, a producer implements it, and an independent reviewer checks the result. Once the owner accepts the change, the repository holds the code, its test and the accepted capability specification.
 
+Copyright 2026 Александр Бычук (Alexander Bychuk). The kit’s code, instructions and templates are licensed under the [Apache License 2.0](LICENSE).
+
 ## 🚀 Try a simple example
 
 Suppose you’re adding a daily charge to a file storage service. Storing 1 GiB for an hour costs 20 cents. A customer who stores 3 GiB for one hour should be charged **60 cents**.
