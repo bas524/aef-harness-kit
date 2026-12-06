@@ -12,6 +12,8 @@ Name the change’s Owner in `proposal.md`. In the JSON file, bind the Owner’s
 
 Get the pinned controller revision, installed role wrappers, isolation adapter, append-only log access, and a way to read the Owner’s original decision from the platform owner. Every run with write access requires an isolated worktree that mechanically restricts writes to the target files. If the harness has yet to be installed, set up these bindings first. Each profile has its own permissions and checks. The producer and reviewer use different models. The reviewer starts with a clean context and runs the checks independently. [Installed protection boundary and adapter contracts](README.en.md#installed-protection-boundary)
 
+Installation links the project README to its working copy of `START-HERE.md`. Fill it in using the [English template reference](docs/en/forms/START-HERE.md). Point readers to the system boundaries, the purpose of its features, domain terms and states that matter for acceptance. For each affected feature, link to the plan, the code and the acceptance outcome. Ask an engineer new to the project to pick one changed feature and follow it from intent to the code on the main branch, its test and the acceptance decision. If they have to ask the team where to look, add a link at the point where they got stuck.
+
 ### Clean installation
 
 In the new component directory, set `KIT` to the absolute path of the pinned kit. Set `TASKS_DIR`, `REVIEWS_DIR`, `OPENSPEC_DIR`, and `WORKFLOW_CONFIG` to match the project layout. Example values are `tasks`, `reviews`, `openspec`, and `config/workflow.json`. Run the following block for a first installation in an empty directory.
@@ -29,7 +31,10 @@ done
 for file in adr.md intent.md maintenance-task.md knowledge-task.md pilot-exception.md product-delta.md sdd.md; do
   cp "$KIT/$forms/$file" "$forms/"
 done
-cp "$KIT/$forms/START-HERE.md" START-HERE.md
+sed 's|^\[project\]: .*|[project]: PROJECT.md|' "$KIT/$forms/START-HERE.md" > START-HERE.md
+if ! grep -Fq '](START-HERE.md)' README.md 2>/dev/null; then
+  printf '\n[Start here](START-HERE.md)\n' >> README.md
+fi
 cp "$KIT/$forms/CONTINUE-HERE.md" "$TASKS_DIR/CONTINUE-HERE.md"
 cp "$KIT/$forms/reviews-README.md" "$REVIEWS_DIR/README.md"
 cp "$KIT/$forms/openspec-README.md" "$OPENSPEC_DIR/README.md"

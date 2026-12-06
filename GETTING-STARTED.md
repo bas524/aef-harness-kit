@@ -12,6 +12,8 @@
 
 У владельца платформы возьмите закреплённую редакцию контроллера, установленные обёртки ролей, адаптер изоляции, доступ к журналу только на дозапись и способ прочитать исходное решение Owner. Для любого запуска с записью нужна изолированная рабочая копия с механическим ограничением целевых файлов. Если установки ещё нет, сначала подготовьте эти привязки по [контракту адаптеров](README.md#граница-установленной-защиты). Для каждого профиля действуют собственные права и проверки. Автор и проверяющий используют разные модели, проверяющий начинает с чистым контекстом и выполняет проверки сам.
 
+При установке в README проекта появится ссылка на рабочий файл `START-HERE.md`. Заполните его по [образцу](openspec/schemas/aef/templates/support/START-HERE.md). Укажите, где описаны границы системы, назначение функций, термины и существенные для приёмки состояния. Для каждой затронутой функции дайте ссылки на план, код и результат приёмки. Попросите инженера выбрать одну изменённую функцию и пройти путь от намерения до кода в основной ветке, теста и решения о приёмке. Если инженер вынужден спросить команду, где искать ответ, добавьте ссылку там, где он остановился.
+
 ### Чистая установка
 
 В каталоге нового компонента задайте `KIT` — абсолютный путь к закреплённой копии кита. Задайте `TASKS_DIR`, `REVIEWS_DIR`, `OPENSPEC_DIR` и `WORKFLOW_CONFIG` по раскладке проекта. Например, это могут быть `tasks`, `reviews`, `openspec` и `config/workflow.json`. Следующий блок предназначен для первой установки в пустой каталог.
@@ -29,7 +31,10 @@ done
 for file in adr.md intent.md maintenance-task.md knowledge-task.md pilot-exception.md product-delta.md sdd.md; do
   cp "$KIT/$forms/$file" "$forms/"
 done
-cp "$KIT/$forms/START-HERE.md" START-HERE.md
+sed 's|^\[project\]: .*|[project]: PROJECT.md|' "$KIT/$forms/START-HERE.md" > START-HERE.md
+if ! grep -Fq '](START-HERE.md)' README.md 2>/dev/null; then
+  printf '\n[Start here](START-HERE.md)\n' >> README.md
+fi
 cp "$KIT/$forms/CONTINUE-HERE.md" "$TASKS_DIR/CONTINUE-HERE.md"
 cp "$KIT/$forms/reviews-README.md" "$REVIEWS_DIR/README.md"
 cp "$KIT/$forms/openspec-README.md" "$OPENSPEC_DIR/README.md"

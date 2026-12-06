@@ -6,6 +6,18 @@ Keep tool-readable field names and values exactly as shown. The source and this 
 
 This is the entry point for a new agent session with no previous context. Under Law 1, the agent can use only what has been recorded. See `CLAUDE.md` for architecture and `{{TASKS_DIR}}/PLAN.md` for the plan. This file records the current state. It changes more often than `CLAUDE.md`, and the gardener updates it at every task closure.
 
+## Understand the project
+
+In the installed project, start with the [project settings](../../../PROJECT.en.md) (`PROJECT.md` in the installed component). Once filled in, they identify the behavior reference, source documents and the location of the component map. Add links to the sources below. Link to shared definitions once and show the plan, code and acceptance for each affected feature.
+
+- **Boundaries and purpose.** Who uses the feature, what problem does it solve and where does another component take over? Link to the product description and interface contract.
+- **Terms and states.** Where are the domain terms defined? Which event changes a state that matters for acceptance, and how can you observe the outcome? Link to the definition and scenario.
+- **Plan.** Link to the INT and SDD requirement. Identify the part of the feature covered by this change.
+- **Code.** If the change has yet to reach the main branch, say so. For a merged change, link to the implementation at a specific revision on the main branch and to the scenario referenced by `Test:`.
+- **Acceptance.** Link to the Owner decision, its revision and the accepted behavior in the current specification. If the decision is pending, say so beside the task link.
+
+One document can answer several questions.
+
 ## Current verified commands
 
 ```sh

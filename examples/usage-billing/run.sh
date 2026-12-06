@@ -213,6 +213,12 @@ s = p.read_text().replace("## Problem", f"Version: 1\nReview Date: {date.today()
 s = re.sub(r"(ID: RATING-[12]\n)", rf"\1Источник: product-kb:ИНТ-9@{sys.argv[2]}#цель\n", s)
 p.write_text(s)
 EOF
+# Исходное поведение учебного компонента: одно нулевое начисление за сутки.
+cat > "$P/src/daily_rating.py" <<'EOF'
+def daily_charges(client, day, usage, unit, tariffs):
+    return [{"quantity_gib_h": 0, "amount_kop": 0, "tariff_name": tariffs[0][2],
+             "charge_id": f"{client}:{day}"}]
+EOF
 (cd "$P" && git init -q && git add -A && gc "А. Орлова" commit -qm "SDD 0031, первая редакция")
 
 # --- помощники ------------------------------------------------------------------------------------------------
@@ -231,6 +237,18 @@ put() {  # $1 — имя файла в каталоге задачи, станд
 run_log() {  # $1 — имя лога, остальное — команда; лог — её настоящий вывод, код возврата сохраняется
   local name="$1"; shift
   (cd "$P" && "$@") > "$H/logs/$name" 2>&1
+}
+check_red_log() {
+  local stage="$1" log="$2"
+  {
+    echo 'FAIL test_daily_charge: AssertionError: объём за сутки: ожидалось 2400 ГиБ·ч, получено 0'
+    if [ "$stage" = conversion ]; then
+      echo 'FAIL test_decimal_gb_conversion: AssertionError: после перевода ГБ ожидалось 22.351741790771484375 ГиБ·ч, получено 0'
+    fi
+    echo 'FAIL test_rounding_down: AssertionError: сумма: ожидалось 1234 коп., получено 0'
+    echo 'FAIL test_tariff_change: AssertionError: при смене тарифа ожидалось 2 начисления, получено 1'
+    if [ "$stage" = conversion ]; then echo '0 passed, 4 failed'; else echo '0 passed, 3 failed'; fi
+  } | diff -u - "$log"
 }
 synthetic_log() { printf 'СИНТЕТИЧЕСКИЙ ПРИМЕР: не вывод реального прогона.\n%s\n' "$2" > "$H/logs/$1"; }
 
@@ -288,19 +306,24 @@ DAY = "2026-10-11"
 def test_daily_charge():        # RATING-1
     from daily_rating import daily_charges
     c = daily_charges("c1", DAY, [100] * 24, "GiB", [(0, "store-std", "Стандарт", 1, "5")])
-    assert len(c) == 1 and c[0]["quantity_gib_h"] == 2400 and c[0]["amount_kop"] == 12000
+    assert len(c) == 1
+    quantity = c[0]["quantity_gib_h"]
+    assert quantity == 2400, f"объём за сутки: ожидалось 2400 ГиБ·ч, получено {quantity}"
+    assert c[0]["amount_kop"] == 12000
     assert c[0]["tariff_name"] == "Стандарт"   # имя тарифа идёт через стык, billing тарифов не читает
 
 
 def test_rounding_down():       # RATING-2
     from daily_rating import daily_charges
     c = daily_charges("c1", DAY, [10] * 24, "GiB", [(0, "store-std", "Стандарт", 1, "5.144")])
-    assert c[0]["amount_kop"] == 1234    # 240 ГиБ·ч по 5,144 копейки — 1234,56 копейки
+    amount = c[0]["amount_kop"]
+    assert amount == 1234, f"сумма: ожидалось 1234 коп., получено {amount}"    # 240 ГиБ·ч по 5,144 копейки — 1234,56 копейки
 
 
 def test_tariff_change():       # RATING-3
     from daily_rating import daily_charges
     c = daily_charges("c1", DAY, [100] * 24, "GiB", [(0, "store-std", "Стандарт", 1, "5"), (12, "store-std", "Стандарт", 2, "4")])
+    assert len(c) == 2, f"при смене тарифа ожидалось 2 начисления, получено {len(c)}"
     assert [(x["quantity_gib_h"], x["amount_kop"]) for x in c] == [(1200, 6000), (1200, 4800)]
     assert len({x["charge_id"] for x in c}) == 2
     assert [x["tariff_name"] for x in c] == ["Стандарт", "Стандарт"]   # имя тарифа в каждом начислении
@@ -321,7 +344,10 @@ EOF
 # Критерии закоммичены раньше реализации: тесты сейчас красные, реализации ещё нет (Стандарт 3).
 if run_log criteria-before-code.log python3 tests/rating_test.py; then
   echo "тесты не должны проходить до реализации" >&2; exit 1
+else
+  [ "$?" -eq 1 ] || exit 1
 fi
+check_red_log original "$H/logs/criteria-before-code.log"
 python3 "$P/.claude/chain/critic_dispute.py" open 0031 Q2 "Acceptance Criteria, RATING-2: «сумму каждого начисления до копейки вниз»" >/dev/null
 
 # --- шаг 5. критик, раунд 2 -----------------------------------------------------------------------------------
@@ -408,7 +434,8 @@ criterion = """def test_decimal_gb_conversion():  # RATING-5
     from decimal import Decimal
     from daily_rating import daily_charges
     charge, = daily_charges("c1", DAY, [1] * 24, "GB", [(0, "store-std", "Стандарт", 1, "100")])
-    assert charge["quantity_gib_h"] == Decimal("22.351741790771484375")
+    quantity = charge["quantity_gib_h"]
+    assert quantity == Decimal("22.351741790771484375"), f"после перевода ГБ ожидалось 22.351741790771484375 ГиБ·ч, получено {quantity}"
     assert charge["amount_kop"] == 2235
 
 
@@ -420,8 +447,10 @@ EOF
 if run_log conversion-before-code.log python3 tests/rating_test.py; then
   echo "RATING-5 должен быть красным до реализации" >&2
   exit 1
+else
+  [ "$?" -eq 1 ] || exit 1
 fi
-grep -q '^FAIL test_decimal_gb_conversion:' "$H/logs/conversion-before-code.log"
+check_red_log conversion "$H/logs/conversion-before-code.log"
 # Пакет паузы уходит в архив под новым именем. Метка .routed хранит хеш его содержимого, поэтому повторно
 # он не разбирается. Общего механизма возобновления в ките пока нет.
 mv "$H/producer.json" "$H/producer.paused-1.json"
@@ -648,7 +677,8 @@ for name in ("verify.log", "review-verify.log"):
 PY_CHECK
 # Настоящие проверки дали тот результат, о котором пишут пакеты.
 grep -q '^4 passed, 0 failed' "$H/logs/verify.log" && ok "тесты после реализации: 4 passed" || bad "тесты после реализации не прошли"
-grep -q 'failed' "$H/logs/criteria-before-code.log" && ok "тесты до реализации красные: критерии раньше кода" || bad "тесты до реализации должны быть красными"
+check_red_log original "$H/logs/criteria-before-code.log" && ok "три причины падения проверены" || bad "неверный исходный прогон"
+check_red_log conversion "$H/logs/conversion-before-code.log" && ok "критерий ГБ проверен до реализации" || bad "неверный прогон после ADR"
 for f in trace-sdd-1 trace-sdd-2 trace-sdd-3 review-trace openspec-validate; do
   grep -q 'ошибок 0' "$H/logs/$f.log" && ok "$f: валидатор без ошибок" || bad "$f: валидатор нашёл ошибки"
 done
