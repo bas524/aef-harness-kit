@@ -20,7 +20,7 @@ Quote the exact observable output, log and platform and give reproduction steps.
 
 ## Spec ref
 
-Identify the violated requirement by its stable `ID:` (`{{REQ_ID_FORMAT}}`). Use the accepted requirement's ID in `{{OPENSPEC_DIR}}/specs/<capability>/spec.md`. A defect may also be found against an SDD still under development. In that case cite `<component>/<SDD ID>:<requirement ID>@<commit>`. The commit pins the SDD in the component repository (`{{SPEC_DIR}}/<NN>-*.md`, `Acceptance Criteria`, Appendix I). A requirement name can change. Its identifier persists (Standard 3). Assign an ID to a legacy requirement the first time a task touches it (Appendix E).
+Identify the violated requirement by its stable `ID:` (`{{REQ_ID_FORMAT}}`). Use the accepted requirement's ID in `{{OPENSPEC_DIR}}/specs/<capability>/spec.md`. A defect may also be found against an SDD still under development. In that case cite `<component>/<SDD ID>:<requirement ID>@<commit>`. The commit pins the SDD in the component repository (`{{SPEC_DIR}}/<NN>-*.md`, `Acceptance Criteria`, Appendix H). A requirement name can change. Its identifier persists (Standard 3). Assign an ID to a legacy requirement the first time a task touches it (Appendix E).
 
 If a supporting document defines the expected behavior, recover a missing requirement under Standard 2. Use only these four kinds of `{{REFERENCE_DOCS}}`:
 

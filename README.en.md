@@ -23,8 +23,9 @@ The script creates a sample project and opens a fresh clone. It follows the link
 | Set up a component | [Installation guide](GETTING-STARTED.en.md) |
 | Configure checks, paths and roles | [Project settings](PROJECT.en.md) |
 | Understand a role or fill in a form | [Instruction directory · RU / EN](docs/en/README.md) |
+| Look up a standard or diagnose a stopped run | [Harness reference](docs/en/reference.md) |
 
-📖 Run `bash examples/usage-billing/run.sh --check` for the worked example in Appendix J. It calculates two charges when the tariff changes and checks the path from the SDD to the accepted capability specification.
+📖 Run `bash examples/usage-billing/run.sh --check` for the worked example in Appendix I. It calculates two charges when the tariff changes and checks the path from the SDD to the accepted capability specification.
 
 For a guided terminal tour, run `python3 examples/usage-billing/demo.py --lang en`. Press Enter to continue or enter a file number to inspect it.
 

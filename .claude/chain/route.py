@@ -1221,7 +1221,7 @@ def dispatch(ctx, wrapper, label, prompt):
         return ctx.plan
     if execute == "1":
         # The hook does not wait for the stage. The watcher stage_exit.py runs it as a separate process, waits
-        # and records EXIT and, on a non-zero code, INFRA-FAIL (Standard 20, Appendix H; M-26).
+        # and records EXIT and, on a non-zero code, INFRA-FAIL (Standard 20, M-26).
         stage = os.path.basename(prompt)[:-len(".prompt.md")]
         out = open(log, "wb")
         subprocess.Popen([sys.executable, "-B", os.path.join(ctx.root, ".claude", "chain", "stage_exit.py"),

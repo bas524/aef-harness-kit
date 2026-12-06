@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Guided terminal tour of a fresh, checked Appendix J run."""
+"""Guided terminal tour of a fresh, checked Appendix I run."""
 import argparse
 from collections import Counter
 from pathlib import Path
@@ -82,7 +82,7 @@ def main():
     def tr(ru, en):
         return ru if args.lang == "ru" else en
 
-    base = Path(tempfile.mkdtemp(prefix="aef-appendix-j-"))
+    base = Path(tempfile.mkdtemp(prefix="aef-appendix-i-"))
     project = base / "usage-billing"
     kb = base / "usage-billing.kb"
     handoff = project / "handoffs/0031"
@@ -92,8 +92,8 @@ def main():
     src = project / "src/daily_rating.py"
     fact = project / "openspec/specs/rating/spec.md"
 
-    print(tr("Приложение J · Стенд создаёт и проверяет учебный проект…",
-             "Appendix J · Building and checking a fresh sample project…"), flush=True)
+    print(tr("Приложение I · Стенд создаёт и проверяет учебный проект…",
+             "Appendix I · Building and checking a fresh sample project…"), flush=True)
     transcript = base / "run.log"
     with transcript.open("w") as output:
         run = subprocess.run(["bash", str(Path(__file__).with_name("run.sh")), "--check", str(project)],

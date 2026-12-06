@@ -117,7 +117,7 @@ The explainer receives the delta, gate reports, ADRs, and log first. These artif
 
 The harness writes `chain.log` with time, stage, status, model, check results, launch command, and completion of the launched stage (`EXIT` with exit code and whether a package exists, plus `INFRA-FAIL` for a nonzero exit). Each agent’s `*.json` package contains its own claims. Where they disagree, the log takes precedence and the router records `MISMATCH`.
 
-Human entries (`HUMAN-DECISION`, `RESUME`, `HUMAN-GATE`) record decisions only a person can make. A handwritten record of an event the harness could observe itself, such as an exit code, missing package, or a 429 or 400 response, indicates a router defect and cannot serve as evidence. Appendix H of the book defines the event vocabulary.
+Human entries (`HUMAN-DECISION`, `RESUME`, `HUMAN-GATE`) record decisions only a person can make. A handwritten record of an event the harness could observe itself, such as an exit code, missing package, or a 429 or 400 response, indicates a router defect and cannot serve as evidence. The harness reference for this kit revision explains the events.
 
 ### Critic questions and where to record answers
 

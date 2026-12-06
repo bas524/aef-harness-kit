@@ -4,7 +4,7 @@
 
 Keep tool-readable field names and values exactly as shown. The source and this reference use double braces for project slots. Substitute configured values before running examples.
 
-Describe what must change and why (Standard 2). The second-level headings follow the ten Standard 2 fields in order, with the additional `Entity inventory` from Standard 5 and the supplementary `Open questions` section, as in Appendix I. Third-level headings subdivide fields for this kit.
+Describe what must change and why (Standard 2). The second-level headings follow the ten Standard 2 fields in order, with the additional `Entity inventory` from Standard 5 and the supplementary `Open questions` section, as in Appendix H. Third-level headings subdivide fields for this kit.
 
 Use a closed model (Standard 5). Name every entity introduced by the change in `Entity inventory`. Avoid open-ended wording such as “etc.,” “and others,” or “and similar.” It makes implementation drift undetectable. Validate before handoff. Only a valid SDD may go to the agent. During execution it is K1, executable knowledge (Standard 6). After acceptance it becomes K4 history. The `doc-writer` records a delta describing the accepted behavior for the current-behavior specifications in `{{OPENSPEC_DIR}}/specs/`.
 
@@ -18,7 +18,7 @@ Cross References: <full INT, active ADRs and contracts>
 
 ## Problem
 
-This mandatory Standard 2 field starts with the source of the higher-level requirement this SDD refines in `{{PRODUCT_KB}}` and the commit where it was read (Standard 3, Appendix I). Multiple source lines are allowed. Use the exact format so `trace.py sdd` can distinguish references from prose. An external `{{REQ_LEGACY_SOURCE}}` reference can provide context. Before admission, every individual requirement's source must resolve at a pinned Git revision of the full INT or supporting document.
+This mandatory Standard 2 field starts with the source of the higher-level requirement this SDD refines in `{{PRODUCT_KB}}` and the commit where it was read (Standard 3, Appendix H). Multiple source lines are allowed. Use the exact format so `trace.py sdd` can distinguish references from prose. An external `{{REQ_LEGACY_SOURCE}}` reference can provide context. Before admission, every individual requirement's source must resolve at a pinned Git revision of the full INT or supporting document.
 
 ```text
 Источник: `product-kb:<full INT ID>@<commit>`
@@ -63,7 +63,7 @@ Identify new storage or wire-format fields, protocol frames, messages and migrat
 
 ## Entity inventory
 
-Provide a closed machine-readable table with stable IDs (Standard 5). An empty inventory makes the SDD invalid. A code entity missing from the inventory is drift and blocks the MR. Choose `Kind` from `{{ENTITY_KINDS}}`. A domain entity (`concept`) references the concept ID in the product's domain model (Appendix I). Internal entities require no domain reference.
+Provide a closed machine-readable table with stable IDs (Standard 5). An empty inventory makes the SDD invalid. A code entity missing from the inventory is drift and blocks the MR. Choose `Kind` from `{{ENTITY_KINDS}}`. A domain entity (`concept`) references the concept ID in the product's domain model (Appendix H). Internal entities require no domain reference.
 
 | ID | Kind | Name | Note |
 |---|---|---|---|

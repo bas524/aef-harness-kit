@@ -4,6 +4,8 @@
 
 Choose an edition below. Commands, field names and required headings retain their literal spelling in both languages. The English role and skill pages are references. The controller loads the installed role and skill definitions.
 
+[Справочник оснастки](../reference.md) · [Harness reference](reference.md)
+
 ## 📚 Руководства · Guides
 
 | Документ · Document | Русский | English |

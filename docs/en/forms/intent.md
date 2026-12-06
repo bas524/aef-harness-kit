@@ -4,7 +4,7 @@
 
 Keep tool-readable field names and values exactly as shown. The source and this reference use double braces for project slots. Substitute configured values before running examples.
 
-An INT records the full business requirement under Standard 1. Identify whose problem is being solved and what outcome they need. One INT covers one need or several inseparable needs. The SDD is the unit of implementation and verification. The intent is the unit of value and release decision. Record it once above its SDDs in `{{PRODUCT_KB}}/intents/` (Appendix I). Component task sessions have read-only access to this record. Changing the intent requires its own task and MR in `{{PRODUCT_KB}}` (Standard 18).
+An INT records the full business requirement under Standard 1. Identify whose problem is being solved and what outcome they need. One INT covers one need or several inseparable needs. The SDD is the unit of implementation and verification. The intent is the unit of value and release decision. Record it once above its SDDs in `{{PRODUCT_KB}}/intents/` (Appendix H). Component task sessions have read-only access to this record. Changing the intent requires its own task and MR in `{{PRODUCT_KB}}` (Standard 18).
 
 A human writes the five business fields. The `analyst` may propose interfaces and decomposition during requirement breakdown (Volume IV §5.1). A human records them. Capture the entire need in the five fields, including the problem, boundary and outcome. You may cite a contract, study or active constraint with revision and fragment. A separate copy of the requirement or user story is unnecessary.
 
@@ -52,7 +52,7 @@ The columns give the interface name, provider, consumer, contract (structure, fi
 
 ## Декомпозиция
 
-**Decomposition.** Optional for a single SDD. Remove the whole unused section, including the table. Use one SDD per component (Standard 6). Identify each by the pair of component and SDD ID (Appendix I). IDs can coincide across components. Use the component name from `components.yaml` in `{{PRODUCT_KB}}` and the SDD filename number from that component's `spec_dir`. Preserve leading zeros as a string. Mark maintenance and knowledge tasks with their own classes to exclude them from SDD checks. Duplicate pairs and unmapped components are errors.
+**Decomposition.** Optional for a single SDD. Remove the whole unused section, including the table. Use one SDD per component (Standard 6). Identify each by the pair of component and SDD ID (Appendix H). IDs can coincide across components. Use the component name from `components.yaml` in `{{PRODUCT_KB}}` and the SDD filename number from that component's `spec_dir`. Preserve leading zeros as a string. Mark maintenance and knowledge tasks with their own classes to exclude them from SDD checks. Duplicate pairs and unmapped components are errors.
 
 Each SDD uses `Намерение: product-kb:<intent ID>@<commit>`. At that revision, `trace.py sdd` checks the pair against this table. Specify each SDD's scope and dependencies. The `Зависит от` (depends on) column accepts:
 
