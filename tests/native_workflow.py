@@ -343,6 +343,50 @@ class NativeWorkflow(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.f = Fixture(self.tmp.name)
 
+    def test_pinned_source_in_role_request(self):
+        kb = Path(self.tmp.name) / "product-kb"
+        kb.mkdir()
+        git(kb, "init", "-q")
+        git(kb, "config", "user.name", "Fixture")
+        git(kb, "config", "user.email", "fixture@example.invalid")
+        source = "contracts/message.md"
+        original = "# Format\nField: fixed_value\n\n## Units\nUnits: integer\n"
+        put(kb / source, original)
+        git(kb, "add", source)
+        git(kb, "commit", "-qm", "Interface contract")
+        commit = git(kb, "rev-parse", "HEAD")
+        blob = git(kb, "rev-parse", f"{commit}:{source}")
+        refs = [f"product-kb:{source}@{commit}#{anchor}" for anchor in ("format", "units")]
+        f = self.f
+        env = f.root / ".claude/chain/chain.env"
+        put(env, env.read_text().replace('PRODUCT_KB_PATH="—"', 'PRODUCT_KB_PATH="../product-kb"'))
+        sources = "".join(f"Источник: `{ref}`\n" for ref in refs)
+        put(f.spec, f.spec.read_text().replace("#### Scenario:", sources + "#### Scenario:"))
+        git(f.root, "add", ".")
+        git(f.root, "commit", "-qm", "Add interface requirements")
+        put(kb / source, original.replace("fixed_value", "uncommitted_value"))
+        engine = f.engine()
+        execution = SyntheticExecution(f, engine)
+        observed = []
+
+        def inspect(config, argv, request, **kwargs):
+            if request and request["role"] == "critic":
+                observed.append(request)
+            return execution.run(config, argv, request, **kwargs)
+
+        with patch.object(engine, "doctor", return_value={"active": True}), patch(
+            "workflow_runtime.run_protected", side_effect=inspect
+        ):
+            engine.next(f.change, target_files=["src/feature.py"])
+        request, = observed
+        manifest = {item["ref"]: item["pinned"] for item in request["input_manifest"]["sources"]}
+        self.assertEqual([manifest[ref] for ref in refs], [blob, blob])
+        texts = request.get("source_texts", {})
+        self.assertEqual(texts.get(blob), original)
+        self.assertEqual(set(texts), set(manifest.values()))
+        self.assertEqual(json.dumps(request).count("fixed_value"), 1)
+        self.assertNotIn("uncommitted_value", json.dumps(request))
+
     def test_contract_sources(self):
         """NW-1: one full INT, exact pinned source and shared INT without a copy."""
         c = self.f.load()
