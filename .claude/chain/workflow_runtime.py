@@ -1715,7 +1715,10 @@ class Runtime:
                         raise ValueError("installed " + kind + " failed")
             # Real configured executors traverse route in a disposable repository. Human checkpoints are
             # simulated only there. No such receipt is usable as a product decision or admission.
-            with tempfile.TemporaryDirectory(prefix="rehearsal-", dir=s.path) as folder:
+            parent = Path(tempfile.gettempdir()).resolve()
+            if any(parent.is_relative_to(path.resolve()) for path in [self.root, *self.protected_paths()]):
+                raise ValueError("set TMPDIR outside the project and protected installation paths")
+            with tempfile.TemporaryDirectory(prefix="aef-rehearsal-", dir=parent) as folder:
                 rehearsal = _make_rehearsal(Path(folder), self, profile)
                 change = rehearsal.root / "openspec/changes/01-installation"
                 for _ in range(int(self.cfg.get("CHAIN_MAX_DISPATCH") or "12") + 2):
