@@ -15,10 +15,10 @@ You need Bash, Git and Python 3.10 or later. Clone the public reader kit and run
 ```bash
 git clone https://github.com/bas524/aef-harness-kit.git
 cd aef-harness-kit
-bash tests/native_example.sh
+bash tests/native_example.sh --lang en
 ```
 
-The script creates a sample project and opens a fresh clone. It follows the link in the accepted requirement and runs the test. The test calls the billing function and checks that it returns 60. Look for `3 × 20 = 60` in the Russian output.
+The script creates a sample project, opens a fresh clone, and runs the test linked from the accepted requirement. The test calls the billing function. A successful run prints `REQ-1: 3 × 20 = 60 cents`.
 
 | What do you want to do? | Start here |
 |---|---|

@@ -1,5 +1,6 @@
 """Учебное начисление. Запуск из кита в новом каталоге, без сетевых обращений."""
 
+import argparse
 import json
 from pathlib import Path
 import subprocess
@@ -26,7 +27,18 @@ if __name__ == "__main__":
 """
 
 
-def walkthrough(folder):
+# The profile owns this acceptance check. It calls the implementation directly.
+CHECK_CHARGE = """import sys
+sys.path.insert(0, "src")
+from feature import daily_charge
+
+actual = daily_charge(3, 20)
+if actual != 60:
+    sys.exit(f"REQ-1: expected 60, got {actual}")
+"""
+
+
+def walkthrough(folder, lang="ru"):
     folder.mkdir()  # Refuse an existing directory, even if empty.
     f = Fixture(folder)
     put(
@@ -87,7 +99,10 @@ ID: REQ-1
     put(source, "def daily_charge(volume, rate):\n    return 0\n")
     put(f.root / "tests/feature.py", TEST)
     command = [sys.executable, "-B", "tests/feature.py"]
-    f.config["profiles"]["product"]["checks"][0]["argv"] = command
+    f.config["profiles"]["product"]["checks"] = [
+        {"requirement_ids": ["REQ-1"], "argv": command},
+        {"requirement_ids": ["REQ-1"], "argv": [sys.executable, "-IB", "-c", CHECK_CHARGE]},
+    ]
     f.save_config()
     git(f.root, "add", ".")
     git(f.root, "commit", "-qm", "REQ-1: критерий и тест до реализации")
@@ -128,10 +143,16 @@ ID: REQ-1
             raise RuntimeError("Учебная задача не завершена")
     git(f.root, "add", "-A", "--", "src/feature.py", "openspec/changes", "openspec/specs")
     git(f.root, "commit", "-qm", "REQ-1: сохранить принятое начисление, архив и спецификацию-факт")
-    print(f"REQ-1: 3 × 20 = 60 копеек. Факт: {f.root}/openspec/specs/feature/spec.md")
+    fact = f.root / "openspec/specs/feature/spec.md"
+    if lang == "en":
+        print(f"REQ-1: 3 × 20 = 60 cents. Accepted specification: {fact}")
+    else:
+        print(f"REQ-1: 3 × 20 = 60 копеек. Факт: {fact}")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("Укажите путь нового каталога для учебного проекта")
-    walkthrough(Path(sys.argv[1]).resolve())
+    parser = argparse.ArgumentParser()
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("--lang", choices=("ru", "en"), default="ru", help="language of the result line")
+    args = parser.parse_args()
+    walkthrough(args.folder.resolve(), args.lang)

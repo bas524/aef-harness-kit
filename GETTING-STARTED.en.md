@@ -84,11 +84,11 @@ For acceptance, read the `acceptance.md` produced near the end of the workflow a
 
 ## Try the workflow with a storage charge
 
-An accountant needs the total storage charge for the day. A customer stored 3 GiB for one hour at 20 cents per GiB-hour, so the charge should be 60 cents. The sample files and terminal output are in Russian. Look for `REQ-1` and the result `3 × 20 = 60`. Run the commands below from the **kit root**. You need Git and Python 3.10 or later. The example script creates the `run` directory.
+An accountant needs the total storage charge for the day. A customer stored 3 GiB for one hour at 20 cents per GiB-hour, so the charge should be 60 cents. The result line reads `REQ-1: 3 × 20 = 60 cents`. Run the commands below from the **kit root**. You need Git and Python 3.10 or later. The example script creates the `run` directory.
 
 ```bash
 DEMO=$(mktemp -d)
-python3 -B examples/usage-billing/native.py "$DEMO/run"
+python3 -B examples/usage-billing/native.py "$DEMO/run" --lang en
 git clone --quiet --no-local "$DEMO/run/component" "$DEMO/reader"
 cd "$DEMO/reader"
 cat openspec/changes/archive/01-feature/proposal.md
@@ -98,7 +98,7 @@ python3 -B tests/feature.py
 cat openspec/changes/archive/01-feature/acceptance.md
 ```
 
-Find `REQ-1` in the capability spec. Its `Источник:` (“Source”) line points to the original INT revision and the `цель` (“goal”) fragment. Follow `Test: tests/feature.py::test_result` to the executable test. The test calls `daily_charge` from `src/feature.py`. It gets 0 and fails with the original implementation, then gets 60 after the fix. The example uses local Git, the actual test, the router, and the archiver. Its test harness simulates the installation, role executors, and Owner responses. The product profile qualifies for real work through installation verification in step 2.
+Find `REQ-1` in the capability spec. Its `Источник:` (“Source”) line points to the original INT revision and the `цель` (“goal”) fragment. Follow `Test: tests/feature.py::test_result` to the executable test. The test calls `daily_charge` from `src/feature.py`. It gets 0 and fails with the original implementation, then gets 60 after the fix. Before acceptance, the controller calls `daily_charge(3, 20)` directly and checks the amount against the requirement. Even if the component test only checks for a positive result, a charge of 59 cents keeps the change open. The example uses local Git, the actual test, the router, and the archiver. Its test harness simulates the installation, role executors, and Owner responses. The product profile qualifies for real work through installation verification in step 2.
 
 ## Upgrade an installed copy
 
