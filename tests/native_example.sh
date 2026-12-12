@@ -4,7 +4,7 @@ set -eu
 kit=$(cd "$(dirname "$0")/.." && pwd)
 example=$(mktemp -d)
 trap 'rm -rf "$example"' EXIT
-python3 -B "$kit/examples/usage-billing/native.py" "$example/run"
+python3 -B "$kit/examples/usage-billing/native.py" "$example/run" "$@"
 git clone --quiet --no-local "$example/run/component" "$example/reader"
 cd "$example/reader"
 archive=openspec/changes/archive/01-feature
