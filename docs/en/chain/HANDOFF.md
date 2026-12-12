@@ -6,7 +6,7 @@ In the minimal event-driven agent chain (AEF, Volume IV §5.2), each stage write
 
 ## Native aef profile
 
-When `WORKFLOW_CONFIG` is set, the pinned `aef.py` launches stages. The hook takes no stage packages and launches no subsequent models. The stage/status table below still describes what each transition means. One OpenSpec change directory constitutes the logical SDD. The proposal contains the full INT or a pinned link to it. Keep one SDD and let the controller produce the admission records.
+In the native profile the pinned `aef.py` launches stages. Disable project `Stop` and `SubagentStop` hooks before opening a session. The stage/status table below still describes what each transition means. One OpenSpec change directory constitutes the logical SDD. The proposal contains the full INT or a pinned link to it. Keep one SDD and let the controller produce the admission records.
 
 A role wrapper reads protocol version 1 JSON from standard input. The request specifies the role, model, `execution_id`, fresh context, contract, sources, `target_files`, `output_dir`, limits, and the router prompt. The wrapper returns one package in the earlier format on standard output. Use the request values for `spec` and `sdd_ref`. Evidence and `artifact` point to the wrapper’s own files in `output_dir`. After edits and checks, `fingerprint_command` returns `evidence_tree`. Checking roles have an empty `target_files` list. The explainer returns a Markdown explanation in `artifact`, which the controller publishes as `acceptance.md`. The docwriter verifies the prepared delta and preserves the reviewed criteria. A discrepancy requires fresh admission under the amended contract.
 

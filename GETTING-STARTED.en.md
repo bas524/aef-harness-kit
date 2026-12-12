@@ -106,6 +106,24 @@ Compare `PROJECT.md`, the bindings, and the change history in `.claude/chain/CAL
 
 For a component using the older file-based chain, open `GETTING-STARTED.md` in the original kit checkout at the revision used to install the component. The legacy revision predates the public GitHub history.
 
+### Stop hooks
+
+Close Claude Code sessions before upgrading. From an ordinary terminal, compare the project settings with the legacy kit template. The block replaces only the unmodified template.
+
+```bash
+s=.claude/settings.json
+if [ -L .claude ] || [ -L "$s" ] || [ ! -f "$s" ]; then exit 1; fi
+if cmp -s "$s" "$KIT/.claude/chain/legacy-settings.json"; then
+  replacement=$(mktemp .claude/settings.XXXXXX) || exit 1
+  cp "$KIT/.claude/settings.json" "$replacement" && mv -f "$replacement" "$s" || exit 1
+elif ! cmp -s "$s" "$KIT/.claude/settings.json"; then
+  echo "Review project settings before starting Claude Code" >&2
+  exit 1
+fi
+```
+
+For customized settings, keep project preferences and manually remove the Stop and SubagentStop groups from hooks. Also check .claude/settings.local.json. The pinned controller checks both files before use. The platform owner checks user and organization hooks separately. Finish upgrading and verifying the installation before opening a new Claude Code session. To enable the legacy event-driven workflow, copy the `hooks` section from `.claude/chain/legacy-settings.json` into the project’s `.claude/settings.json`.
+
 ### Migrate the previous forms
 
 Migrate between sessions in a saved worktree. Record archive checksums before starting. Set `PREVIOUS_KIT` to the previous pinned kit and `KIT` to the new one. The following block handles only the listed forms. It installs the new revision when the original is a regular file with its previous content. A modified source or occupied destination requires a decision by the installation owner. Use regular project directories without symlinks along the migration paths.
