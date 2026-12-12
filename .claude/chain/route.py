@@ -1189,18 +1189,17 @@ def dispatch(ctx, wrapper, label, prompt):
     check_pilot(ctx)
     mark_routed(ctx)
     ctx.phase = "after-mark"
-    counter = os.path.join(ctx.outdir, ".dispatches")
-    try:
-        n = int(_read(counter).strip() or "0") + 1
-    except ValueError:
-        n = 1
-    with open(counter, "w") as f:
-        f.write(f"{n}\n")
-    limit = int(ctx.cfg.get("CHAIN_MAX_DISPATCH") or "12")
-    if n > limit:
-        jlog(ctx, f"CEILING dispatches={n} max={limit}")
-        say(f"достигнут потолок запусков {limit} — остановка (предохранитель)")
-        return
+    if ctx.native_runtime is None:
+        counter = os.path.join(ctx.outdir, ".dispatches")
+        try:
+            used = int(_read(counter).strip() or "0")
+        except ValueError:
+            used = 0
+        limit = int(ctx.cfg.get("CHAIN_MAX_DISPATCH") or "12")
+        if used >= limit:
+            jlog(ctx, f"CEILING dispatches={used} max={limit}")
+            say(f"достигнут потолок запусков {limit} — остановка (предохранитель)")
+            return
     if wrapper == "" or wrapper.startswith("{{"):
         jlog(ctx, f"NO-WRAPPER wrapper='{wrapper}' next={label}")
         say(f"обёртка для '{label}' не задана в chain.env -> остановка, решает человек (запрет по умолчанию)")
@@ -1209,6 +1208,10 @@ def dispatch(ctx, wrapper, label, prompt):
         jlog(ctx, f"NO-WRAPPER wrapper={wrapper} next={label}")
         say(f"обёртка '{wrapper}' не определена в оболочке -> остановка, решает человек (запрет по умолчанию)")
         return
+    if ctx.native_runtime is None:
+        # Legacy dry runs count admitted routes too. Native next accounts for its own launches.
+        with open(counter, "w") as f:
+            f.write(f"{used + 1}\n")
     log = f"{ctx.outdir}/{os.path.basename(prompt)[:-len('.prompt.md')]}.stdout.log"
     execute = ctx.cfg.get("CHAIN_EXEC") or "0"
     say(f"{ctx.stage}/{ctx.status} @ {os.path.basename(ctx.pkg)} -> {label} на {wrapper} "

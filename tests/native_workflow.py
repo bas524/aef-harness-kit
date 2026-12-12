@@ -1214,6 +1214,8 @@ class NativeWorkflow(unittest.TestCase):
             ("security", "escalated", None),
             ("unexpected", "approved", None),
         ]
+        legacy_counter = store.path / ".dispatches"
+        legacy_counter.write_text("12\n")
         for stage, status, expected in matrix:
             package = {
                 "stage": stage,
@@ -1228,7 +1230,7 @@ class NativeWorkflow(unittest.TestCase):
             }
             ctx = e._context(c, store, package, {})
             ctx.cfg["SPECIALIST_GATES"] = "nfr conformance security"
-            ctx.cfg["CHAIN_MAX_DISPATCH"] = "100"
+            ctx.cfg["CHAIN_MAX_DISPATCH"] = "12"
             with (
                 patch.object(route, "check_scope_lock"),
                 patch.object(route, "check_kb_readonly"),
@@ -1244,6 +1246,7 @@ class NativeWorkflow(unittest.TestCase):
             self.assertEqual(
                 ctx.plan["stage"] if ctx.plan else None, expected, (stage, status)
             )
+        self.assertEqual(legacy_counter.read_text(), "12\n")
         tree = ast.parse((KIT / ".claude/chain/workflow_runtime.py").read_text())
         # The runtime must not introduce a stage-pair dispatch table alongside route.
         for node in ast.walk(tree):
