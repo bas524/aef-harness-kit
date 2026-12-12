@@ -3,23 +3,5 @@
     "CHAIN_EXEC": "0",
     "CHAIN_MAX_ITER": "5",
     "CHAIN_MAX_DISPATCH": "12"
-  },
-  "hooks": {
-    "Stop": [
-      {
-        "matcher": "",
-        "hooks": [
-          { "type": "command", "command": "\"${CHAIN_PYTHON:-python3}\" \"$CLAUDE_PROJECT_DIR/.claude/chain/route.py\"; rc=$?; [ \"$rc\" -eq 2 ] && rc=1; exit \"$rc\"" }
-        ]
-      }
-    ],
-    "SubagentStop": [
-      {
-        "matcher": "",
-        "hooks": [
-          { "type": "command", "command": "\"${CHAIN_PYTHON:-python3}\" \"$CLAUDE_PROJECT_DIR/.claude/chain/route.py\"; rc=$?; [ \"$rc\" -eq 2 ] && rc=1; exit \"$rc\"" }
-        ]
-      }
-    ]
   }
 }

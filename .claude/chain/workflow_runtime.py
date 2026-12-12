@@ -70,9 +70,27 @@ def role_package_ok(package, stage, model):
     )
 
 
+PROJECT_SETTINGS = (".claude/settings.json", ".claude/settings.local.json")
+
+
+def check_stop_hooks(root):
+    for name in PROJECT_SETTINGS:
+        path = safe_file(root / name, root, missing=True)
+        if not path.exists():
+            continue
+        settings = read_json(path)
+        hooks = settings.get("hooks", {}) if isinstance(settings, dict) else None
+        if not isinstance(hooks, dict):
+            raise ValueError(f"{name}: expected a hooks object")
+        for event in ("Stop", "SubagentStop"):
+            if event in hooks and hooks[event] != []:
+                raise ValueError(f"{name}: remove project {event} hooks before starting a native session")
+
+
 class Runtime:
     def __init__(self, root):
         self.root = Path(root).resolve()
+        check_stop_hooks(self.root)
         envpath = safe_file(self.root / ".claude/chain/chain.env", self.root)
         self.cfg = native_env(self.root)
         self.env = {
@@ -1760,6 +1778,7 @@ class Runtime:
     def protected_paths(self):
         paths = [
             self.controller,
+            *(self.root / name for name in PROJECT_SETTINGS),
             self.base,
             self.config_path,
             self.root / ".claude/chain/chain.env",
