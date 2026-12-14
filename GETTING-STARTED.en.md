@@ -77,7 +77,7 @@ In `workflow.json`, each name maps to a model ID and a family.
 
 In `workflow.json`, `primary-alias` names the same model as `primary`. If you assign that alias to the reviewer, the controller blocks the run. With `different_families=true`, the producer and reviewer must use models from different families.
 
-The sample values `a-1`, `b-1`, `a` and `b` pass format validation. Without adapter observations, the controller cannot tell which models actually ran. Enter the actual model IDs and families in `bindings`. Check the names in both files against your project settings. Remove unused names. If some roles need other models, add them using the [binding rules](README.en.md#project-bindings).
+The sample values `a-1`, `b-1`, `a` and `b` pass format validation. Without adapter observations, the controller cannot tell which models actually ran. Enter the actual model IDs and families in `bindings`. Check the names in both files against your project settings. Remove unused names. If some roles need other models, add them using the [binding rules](README.en.md#how-the-controller-checks-models).
 
 The controller checks bindings during installation verification and before execution. If an older configuration lacks this section, add it between sessions, verify the installation again and activate the profile. If the section is missing, `doctor` explains what to add. The old journal remains readable.
 
