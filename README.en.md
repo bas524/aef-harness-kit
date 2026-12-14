@@ -40,3 +40,21 @@ The observer records execution outcomes outside the role's write scope. `observe
 The decision-source adapter supports `resolve-decision` and, when the exception policy is nonempty, `resolve-debt`. A protected local journal can use `workflow_adapters.py --journal-source`. Its reference takes the form `/absolute/journal.jsonl#record-id@sha256-of-original-line`. A trusted user-input channel writes the journal. Neither the agent nor its descendants may write it. A decision record contains `record_id`, `transport_id`, `author_id`, `role=user`, `provenance=user`, the exact `text`, explicit `decision=approve` and the `card` from the current state. A message containing the card alone cannot authorize the action. The adapter checks identity against `authorities`. A debt record has `kind=debt`, `owner_id`, `status=open` and the original `text`.
 
 Installation must demonstrate that forbidden writes, reads of a test secret and network access fail, including from a child process. It also checks that a control environment variable is absent. An adapter's claim or a comparison after execution is insufficient. Synthetic kit tests do not set verified or active in the installed project.
+
+### How the controller checks models
+
+During installation verification and before execution, the controller compares models using the [binding table](GETTING-STARTED.en.md#check-model-independence). This applies to the protected `product`, `harness` and `research` profiles. The legacy event chain compares only names.
+
+In `model_identity`, set the boolean `different_families` and the `bindings` table. Each key is an exact `MODEL_<role>` name without leading or trailing whitespace. Give it an `id` and a `family`, both matching `[a-z0-9][a-z0-9._-]*`. Aliases of a model share both values. The installer is responsible for accurate mappings and gives the adapter access to the same source.
+
+The `producer` model must differ from those assigned to `critic`, `reviewer`, `docwriter`, `explainer` and any enabled `nfr`, `conformance` and `security` gates. With `different_families=true`, the producer and reviewer must also use different families across all profiles in the installation.
+
+The role returns the assigned name in `provenance.model`. The trusted adapter can include `model_observation` outside `stdout` in its `run` or `observe` response.
+
+- `{"status":"observed","id":"b-1"}` confirms one assigned model for all calls contributing to the result, including retries. At least one such call is required.
+- `{"status":"declared"}` or an omitted field means only the assignment is known. This applies when some calls lack data or administrative calls cannot be distinguished. Silent substitution can go undetected.
+- `{"status":"conflict"}` is required if the model changed, differs from the assignment or a reported identifier cannot be mapped to the assignment. Even partial evidence is sufficient to reject that result. The controller also treats malformed observations as conflicts.
+
+Before acceptance, `status` shows the names, IDs, families and evidence levels for the latest approved pair in `model_pair`. An overall `observed` requires both models to be confirmed. Work may proceed with `declared`. Older entries without a level establish only the assignment.
+
+When upgrading between sessions, add the section to `WORKFLOW_CONFIG`. Without it, the journal and `doctor` guidance remain available. After changing bindings or the flag, verify the installation again and activate the profile. Retry approval cannot clear a conflict. Resolve the cause. If bindings or the contract changed, call `next` with target files. Critique and architecture approval restart within the remaining budget. If there is no reason to change inputs, stop the task.
