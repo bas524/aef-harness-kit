@@ -84,8 +84,41 @@ def roots(v, path, root=None, nonempty=True):
             safe_file(Path(root) / x, root, directory=True, missing=True)
 
 
+def validate_identity(policy):
+    obj(policy, ("bindings", "different_families"), "model_identity")
+    require(type(policy["different_families"]) is bool, "different_families", "boolean required")
+    table = policy["bindings"]
+    require(type(table) is dict and table, "model_identity.bindings", "nonempty object required")
+    families = {}
+    for name, binding in table.items():
+        string(name, "model_identity.bindings")
+        obj(binding, ("id", "family"), name)
+        for key, value in binding.items():
+            string(value, name + "." + key)
+            require(re.fullmatch(r"[a-z0-9][a-z0-9._-]*", value), name, "invalid " + key)
+        family = families.setdefault(binding["id"], binding["family"])
+        require(family == binding["family"], name, "one model cannot have multiple families")
+
+
+def model_evidence(result, binding):
+    """Only the trusted adapter may report observations, never the role's stdout."""
+    observation = result.get("model_observation", {"status": "declared"})
+    if observation == {"status": "declared"}:
+        return {"model_identity": "declared"}
+    if observation == {"status": "observed", "id": binding["id"]}:
+        return {"model_identity": "observed"}
+    reason = "invalid model observation"
+    if observation == {"status": "conflict"}:
+        reason = "adapter reported a model conflict"
+    elif isinstance(observation, dict) and observation.get("status") == "observed":
+        reason = "model observation does not match the binding"
+    return {"model_identity": "conflict", "reason": reason}
+
+
 def validate_config(config, root):
     c = copy.deepcopy(config)
+    # Legacy configurations remain readable for audits and upgrade diagnostics.
+    identity_keys = ("model_identity",) if isinstance(c, dict) and "model_identity" in c else ()
     obj(
         c,
         (
@@ -95,9 +128,12 @@ def validate_config(config, root):
             "authorities",
             "profiles",
             "exceptions",
+            *identity_keys,
         ),
         "config",
     )
+    if "model_identity" in c:
+        validate_identity(c["model_identity"])
     require(
         type(c["schema_version"]) is int and c["schema_version"] == 1,
         "schema_version",

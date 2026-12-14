@@ -1,5 +1,13 @@
 {
   "schema_version": 1,
+  "model_identity": {
+    "different_families": true,
+    "bindings": {
+      "primary": {"id": "a-1", "family": "a"},
+      "primary-alias": {"id": "a-1", "family": "a"},
+      "secondary": {"id": "b-1", "family": "b"}
+    }
+  },
   "sandbox": {
     "protocol": 1,
     "argv": ["<absolute-path-to-protection-adapter>"],

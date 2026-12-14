@@ -152,6 +152,7 @@ ID: REQ-1
         digest = hashlib.sha256(adapter.read_bytes()).hexdigest()
         self.config = {
             "schema_version": 1,
+            "model_identity": self.identity(),
             "sandbox": {
                 "protocol": 1,
                 "argv": [str(adapter)],
@@ -227,6 +228,17 @@ ID: REQ-1
         put(self.root / ".claude/chain/chain.env", env)
         git(self.root, "add", ".")
         git(self.root, "commit", "-qm", "contract")
+
+    @staticmethod
+    def identity():
+        return {
+            "different_families": True,
+            "bindings": {
+                "fixture-" + role: {"id": role, "family": role}
+                for role in ("critic", "producer", "reviewer", "nfr", "security",
+                             "conformance", "docwriter", "explainer")
+            },
+        }
 
     def save_config(self):
         put(self.config_path, json.dumps(self.config))
@@ -1398,6 +1410,175 @@ class NativeWorkflow(unittest.TestCase):
                 "ready",
             )
 
+    def _model_run(self, observation, *, exit_code=0, lost=False, crash=False):
+        folder = tempfile.TemporaryDirectory(dir=self.tmp.name)
+        self.addCleanup(folder.cleanup)
+        f = Fixture(folder.name)
+        e = f.engine()
+        actor = SyntheticExecution(f, e)
+        response = {}
+
+        def run(config, command, request, **kw):
+            result = actor.run(config, command, request, **kw)
+            package = json.loads(result["stdout"])
+            package["provenance"]["model_identity"] = "observed"
+            result.update(stdout=json.dumps(package), exit_code=exit_code)
+            if observation != "absent":
+                result["model_observation"] = observation
+            response.update(result, execution_id=request["execution_id"],
+                            request_hash=importlib.import_module("change_contract").digest(request))
+            if lost:
+                raise subprocess.TimeoutExpired(command, 1)
+            return result
+
+        with (patch.object(e, "doctor", return_value={"active": True}),
+              patch("workflow_runtime.run_protected", side_effect=run)):
+            if crash:
+                save = e._save
+
+                def fail(store, state):
+                    if state["state"] == "blocked":
+                        raise RuntimeError("lost supervisor")
+                    return save(store, state)
+
+                with patch.object(e, "_save", side_effect=fail), self.assertRaises(RuntimeError):
+                    e.next(f.change, target_files=["src/feature.py"])
+            else:
+                e.next(f.change, target_files=["src/feature.py"])
+        return actor, response
+
+    def test_observed_model(self):
+        """MI-2: only the adapter can attest to the model."""
+        valid = importlib.import_module("workflow_runtime").role_package_ok
+        for provenance in ({}, {"model": "other"}):
+            self.assertFalse(valid({"stage": "critic", "provenance": provenance},
+                                   "critic", "fixture-critic"))
+        for observation, expected in [
+            ("absent", "declared"), ({"status": "declared"}, "declared"),
+            ({"status": "observed", "id": "critic"}, "observed"),
+        ]:
+            actor, _ = self._model_run(observation)
+            events = actor.e.store(actor.f.change).events()
+            data, = [ev["data"] for ev in events if ev["kind"] == "execution-completed"]
+            self.assertEqual(data["model_identity"], expected)
+            self.assertEqual((data["model"], data["id"], data["family"]),
+                             ("fixture-critic", "critic", "critic"))
+            self.assertTrue(any(ev["kind"] == "package-consumed" for ev in events))
+
+    def _assert_conflict(self, actor):
+        e, change = actor.e, actor.f.change
+        events = e.store(change).events()
+        data, = [ev["data"] for ev in events if ev["kind"] == "execution-completed"]
+        self.assertEqual(data.get("model_identity"), "conflict")
+        self.assertIn("model-identity", e._technical_result(actor.f.load(), e._state(e.store(change)))["mandatory_failed"])
+        self.assertTrue(data["reason"])
+        self.assertNotIn("untrusted", str(data))
+        self.assertFalse(any(ev["kind"] == "package-consumed" for ev in events))
+        with (patch.object(e, "doctor", return_value={"active": True}),
+              patch("workflow_runtime.adapter_call") as observe,
+              patch("workflow_runtime.run_protected") as run):
+            self.assertEqual(e.status(change)["state"], "blocked")
+            self.assertEqual(e.next(change)["state"], "blocked")
+            for command in (lambda: e.resume(change, "stale"), lambda: e.verify(change),
+                            lambda: e.next(change, target_files=["src/feature.py"]),
+                            lambda: e.archive(change)):
+                with self.assertRaises(ValueError):
+                    command()
+            self.assertTrue(change.is_dir())
+            self.assertNotIn("decision_card", e.status(change))
+            observe.assert_not_called()
+            run.assert_not_called()
+
+    def test_model_conflict(self):
+        """MI-2: malformed evidence or a known conflict takes priority over retry."""
+        for observation in [None, [], {}, "untrusted", {"status": "observed"},
+                            {"status": "other"}, {"status": "declared", "id": "critic"},
+                            {"status": "observed", "id": "untrusted"},
+                            {"status": "observed", "id": "critic", "extra": True},
+                            {"status": "conflict"}]:
+            with self.subTest(observation=observation):
+                actor, _ = self._model_run(observation)
+                self._assert_conflict(actor)
+        actor, _ = self._model_run({"status": "conflict"}, exit_code=9)
+        self._assert_conflict(actor)
+
+    def test_model_recovery(self):
+        """MI-3: reconciliation cannot replace a completed conflict with a new result."""
+        for obs, expected in [({"status": "observed", "id": "critic"}, "observed"),
+                              ("absent", "declared"), ({"status": "conflict"}, "conflict")]:
+            actor, response = self._model_run(obs, lost=True)
+            e, change = actor.e, actor.f.change
+            with (patch.object(e, "doctor", return_value={"active": True}),
+                  patch("workflow_runtime.adapter_call", side_effect=[
+                      dict(response, execution_id="other"), response]) as observer):
+                with self.assertRaisesRegex(ValueError, "observation"):
+                    e.verify(change)
+                e.verify(change)
+                self.assertEqual(observer.call_count, 2)
+                if expected == "conflict":
+                    self._assert_conflict(actor)
+                else:
+                    self.assertEqual(e.status(change)["state"], "interrupted")
+                    actor.approve("resume")
+                    self.assertEqual(e.status(change)["decision_action"], "architecture")
+                    events = e.store(change).events()
+                    data, = [ev["data"] for ev in events if ev["kind"] == "execution-completed"]
+                    self.assertEqual(data["model_identity"], expected)
+                self.assertEqual(actor.calls, ["critic"])
+        actor, _ = self._model_run({"status": "conflict"}, exit_code=9, crash=True)
+        self._assert_conflict(actor)
+        f = actor.f
+        f.config["model_identity"]["bindings"]["fixture-critic"]["id"] = "corrected"
+        f.save_config()
+        engine = f.engine()
+        with (patch.object(engine, "doctor", return_value={"active": True}),
+              patch("workflow_runtime.run_protected", side_effect=actor.run)):
+            current = engine.next(f.change, target_files=["src/feature.py"])
+            self.assertEqual(current["decision_action"], "architecture")
+            self.assertEqual(current["role_launches"], 2)
+            self.assertEqual(actor.calls, ["critic", "critic"])
+
+    def test_model_pair_status(self):
+        """MI-4: a changed snapshot loses its old review until a new approval."""
+        e = self.f.engine()
+        actor = SyntheticExecution(self.f, e)
+        change = self.f.change
+
+        def run(config, command, request, **kw):
+            result = actor.run(config, command, request, **kw)
+            if request and actor.calls.count("reviewer") < 2:
+                result["model_observation"] = {"status": "observed", "id": request["role"]}
+            return result
+
+        with (patch.object(e, "doctor", return_value={"active": True}),
+              patch("workflow_runtime.run_protected", side_effect=run)):
+            e.next(change, target_files=["src/feature.py"])
+            actor.approve("architecture")
+            e.next(change)
+            self.assertNotIn("model_pair", e.status(change))
+            for _ in range(3):
+                e.next(change)
+            status = e.status(change)
+            self.assertNotIn("model_pair", status["decision_card"])
+            pair = status["model_pair"]
+            self.assertEqual(pair["model_identity"], "observed")
+            for role in ("producer", "reviewer"):
+                self.assertEqual(pair[role], dict(model="fixture-" + role, id=role,
+                                                  family=role, model_identity="observed"))
+            (self.f.root / "src/feature.py").write_text("VALUE = 2\n")
+            self.assertNotIn("model_pair", e.status(change))
+            e.verify(change)
+            self.assertNotIn("model_pair", e.status(change))
+            for _ in range(3):
+                e.next(change)
+            pair = e.status(change)["model_pair"]
+            self.assertEqual(pair["model_identity"], "declared")
+            self.assertEqual(pair["reviewer"]["model_identity"], "declared")
+            self.assertEqual(pair["producer"]["model_identity"], "observed")
+            actor.approve("accept")
+            self.assertNotIn("model_pair", e._state(e.store(change)))
+            self.assertEqual(e.archive(change)["state"], "complete")
+
     def test_model_call_budget(self):
         """NW-15: administrative operations are local and do not spawn a role."""
         e = self.f.engine()
@@ -1408,6 +1589,26 @@ class NativeWorkflow(unittest.TestCase):
         with self.assertRaises(ValueError):
             e.resume(self.f.change, "made-up")
         self.assertEqual(e.status(self.f.change)["role_launches"], 0)
+        actor = SyntheticExecution(self.f, e)
+        before = set(git(self.f.root, "ls-files").splitlines())
+        with (patch.object(e, "doctor", return_value={"active": True}),
+              patch("workflow_runtime.run_protected", side_effect=actor.run)):
+            e.next(self.f.change, target_files=["src/feature.py"])
+            actor.approve("architecture")
+            for _ in range(4):
+                e.next(self.f.change)
+            for _ in range(2):
+                e.status(self.f.change)
+                e.verify(self.f.change)
+                e.audit(self.f.change)
+            actor.approve("accept")
+            self.assertEqual(e.archive(self.f.change)["state"], "complete")
+        self.assertEqual(actor.calls, ["critic", "producer", "reviewer", "docwriter", "explainer"])
+        files = set(git(self.f.root, "ls-files", "-co", "--exclude-standard").splitlines())
+        current = {str(p.relative_to(self.f.root)) for p in self.f.root.rglob("*")
+                   if p.is_file() and ".git" not in p.parts}
+        self.assertEqual(current, files - {p for p in before if p.startswith("openspec/changes/")})
+        self.assertEqual(len(current - before), 2 + sum(p.startswith("openspec/changes/") for p in before))
 
 
 if __name__ == "__main__":
