@@ -15,6 +15,7 @@ import route
 from change_contract import digest, load_contract, safe_file, native_env
 from workflow_adapters import (
     validate_config,
+    model_evidence,
     run_protected,
     resolve_decision,
     adapter_call,
@@ -196,6 +197,46 @@ class Runtime:
             }
         )
 
+    def _bound_roles(self, profile):
+        policy = self.config.get("model_identity")
+        if policy is None:
+            raise ValueError("add model_identity to WORKFLOW_CONFIG, verify and activate the profile")
+        gates = self.config["profiles"][profile]["gates"]
+        bound = {}
+        for role in ROLES:
+            if role in gates and not gates[role]["required"]:
+                continue
+            model = self.cfg.get("MODEL_" + role.upper(), "")
+            if "{{" in model or model not in policy["bindings"]:
+                raise ValueError("missing model_identity binding for " + role)
+            bound[role] = policy["bindings"][model]
+        author = bound["producer"]
+        for role, binding in bound.items():
+            if role != "producer" and author["id"] == binding["id"]:
+                raise ValueError(f"producer and {role} use the same model")
+        if policy["different_families"] and author["family"] == bound["reviewer"]["family"]:
+            raise ValueError("producer and reviewer use the same family")
+        return bound
+
+    @staticmethod
+    def _model_pair(store, state):
+        """Project the two accepted receipts, never the latest attempted calls."""
+        ids = {state.get(role + "_execution"): role for role in ("producer", "reviewer")}
+        if None in ids:
+            return None
+        pair = {}
+        for event in reversed(store.events()):
+            data = event["data"]
+            if event["kind"] != "execution-completed" or data["execution_id"] not in ids:
+                continue
+            role = ids[data["execution_id"]]
+            pair[role] = {key: data.get(key) for key in ("model", "id", "family")}
+            pair[role]["model_identity"] = data.get("model_identity", "declared")
+            if len(pair) == 2:
+                observed = all(item["model_identity"] == "observed" for item in pair.values())
+                pair["model_identity"] = "observed" if observed else "declared"
+                return pair
+
     def doctor(self, profile="product"):
         if profile not in self.config["profiles"]:
             raise ValueError("unknown profile")
@@ -234,6 +275,12 @@ class Runtime:
         if active and verified and active["seq"] < verified["seq"]:
             active = None
         reasons = []
+        if p["enabled"]:
+            try:
+                self._bound_roles(profile)
+            except ValueError as exc:
+                reasons.append(str(exc))
+                verified = None
         if not self.frozen:
             reasons.append("freeze the controller before installation")
         if self.controller.is_relative_to(self.root):
@@ -320,17 +367,18 @@ class Runtime:
         )
 
     def _state(self, store):
+        events = store.events()
         event = next(
             (
                 e
-                for e in reversed(store.events())
+                for e in reversed(events)
                 if e["kind"] == "state"
                 or e["kind"] in ("decision-consumed", "package-consumed")
                 and "state" in e["data"]
             ),
             None,
         )
-        return (
+        state = (
             dict(
                 event["data"]["state"]
                 if event["kind"] in ("decision-consumed", "package-consumed")
@@ -347,6 +395,18 @@ class Runtime:
                 "profile": "product",
             }
         )
+
+        # A receipt is durable before the supervisor saves the state transition.
+        if state.get("execution_id"):
+            for item in reversed(events):
+                data = item["data"]
+                if (item["kind"] == "execution-completed"
+                        and data["execution_id"] == state["execution_id"]
+                        and data.get("model_identity") == "conflict"):
+                    state.update(state="blocked", reason=data["reason"], model_conflict=True,
+                                 last_receipt=item["hash"], decision_action=None, next_action=None)
+                    break
+        return state
 
     def _save(self, store, state):
         store.observe("state", state)
@@ -373,6 +433,8 @@ class Runtime:
             if state["state"] == "complete":
                 return state
             c = load_contract(change, root=self.root)
+            if state.get("model_conflict"):
+                return state
             if (
                 state.get("reviewed_code")
                 and state["reviewed_code"] != self.source_snapshot()
@@ -431,6 +493,10 @@ class Runtime:
                 "decision_action"
             ):
                 state["decision_card"] = self._card(c, state, state["decision_action"])
+            if state.get("reviewed_code"):
+                pair = self._model_pair(s, state)
+                if pair:
+                    state["model_pair"] = pair
             return state
 
     def _pinned_source_bytes(self, sources):
@@ -566,6 +632,7 @@ class Runtime:
             if not state.get("decision_card"):
                 raise ValueError("no fresh pending human decision")
             state.pop("decision_card", None)
+            state.pop("model_pair", None)
             action = state["decision_action"]
             if action == "accept":
                 self.require_full_result(c, state)
@@ -715,6 +782,8 @@ class Runtime:
 
     def _role_evidence(self, store, package, execution):
         """One preflight for ordinary delivery and every recovery entry point."""
+        if execution.get("model_identity") == "conflict":
+            raise ValueError(execution["reason"])
         if not role_package_ok(package, execution["role"], execution["model"]):
             raise ValueError("invalid role package")
         output = store.path / "outputs" / execution["execution_id"]
@@ -809,6 +878,8 @@ class Runtime:
                 if package["stage"] == "producer" and package["status"] == "produced":
                     state["review_plan"] = dict(ctx.plan)
                     state["produced_code"] = data["after"]
+                    state["producer_execution"] = data["execution_id"]
+                    state.pop("reviewed_code", None)
                 if package["stage"] == "critic":
                     state.update(
                         state="waiting",
@@ -818,6 +889,7 @@ class Runtime:
                     )
                 if package["stage"] == "reviewer" and package["status"] == "approved":
                     state["reviewed_code"] = self.source_snapshot()
+                    state["reviewer_execution"] = data["execution_id"]
                 if package["status"] == "rejected":
                     state.pop("reviewed_code", None)
                     state["repeat_reason"] = {"rejected_receipt": receipt["event_hash"]}
@@ -965,8 +1037,8 @@ class Runtime:
             wrapper = self.cfg.get("WRAPPER_" + key, "")
             if not model or "{{" in model or not wrapper or "{{" in wrapper:
                 raise ValueError("role binding incomplete")
-            if stage != "producer" and model == self.cfg.get("MODEL_PRODUCER"):
-                raise ValueError("author and independent role use the same model")
+            if stage not in self._bound_roles(state["profile"]):
+                raise ValueError("role outside the active profile")
             command = self.wrapper_path(wrapper)
             if not command:
                 raise ValueError("wrapper is not executable")
@@ -1142,6 +1214,14 @@ class Runtime:
                     {"platform": sys.platform, "python": sys.version}
                 ),
             }
+            binding = self.config["model_identity"]["bindings"][model]
+            data.update(binding)
+            if code is not None:
+                data.update(model_evidence(result, binding))
+                if data["model_identity"] == "conflict":
+                    error = data["reason"]
+            else:
+                data["model_identity"] = "declared"
             receipt = s.observe(
                 "execution-completed" if code is not None else "execution-unresolved",
                 data,
@@ -1214,7 +1294,11 @@ class Runtime:
                 "request_hash"
             ) != digest(request):
                 raise ValueError("observation belongs to another execution")
-            return self._finish_execution(change, observed, reconciled=True)
+            with s.lock():
+                current = self.status(change)
+                if current["execution_id"] != state["execution_id"] or current["state"] != "interrupted":
+                    raise ValueError("execution changed during observation")
+                return self._finish_execution(change, observed, reconciled=True)
         if current["reason"] == "reviewed code changed":
             if (
                 c.contract_hash != state["contract_hash"]
@@ -1465,6 +1549,8 @@ class Runtime:
     def _technical_result(self, c, state):
         checks = self.check_results(c, state)
         mandatory = []
+        if state.get("model_conflict"):
+            mandatory.append("model-identity")
         if not checks["observed"]:
             mandatory.append("check-evidence")
         if admission.read_plan(c.text) is not None:
@@ -1643,21 +1729,7 @@ class Runtime:
                 },
             )
             p = self.config["profiles"][profile]
-            bound = [
-                r
-                for r in ROLES
-                if r not in ("nfr", "conformance", "security")
-                or p["gates"][r]["required"]
-            ]
-            models = [self.cfg.get("MODEL_" + role.upper(), "") for role in bound]
-            if any(not m or "{{" in m for m in models):
-                raise ValueError("model bindings incomplete")
-            if any(
-                self.cfg["MODEL_PRODUCER"] == self.cfg["MODEL_" + role.upper()]
-                for role in bound
-                if role != "producer"
-            ):
-                raise ValueError("independent role uses producer model")
+            bound = self._bound_roles(profile)
             for role in bound:
                 if not self.wrapper_path(self.cfg.get("WRAPPER_" + role.upper(), "")):
                     raise ValueError("missing installed role wrapper: " + role)

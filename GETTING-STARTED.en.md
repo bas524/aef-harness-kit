@@ -45,6 +45,44 @@ The English reference pages stay in the kit. Make project-specific edits in the 
 
 Fill in the project values in the working files. Use literal assignments in `.claude/chain/chain.env`. Set `WORKFLOW_CONFIG` to the project JSON file you created and `WORKFLOW_STORE` to an absolute path to protected storage outside the worktree. Bind models and wrappers in `chain.env`. Configure the Owner’s authority and the source of decisions in the JSON. If the transport can verify the original chat message, a link to that message is sufficient for the decision. Add the working log directory to `.gitignore`.
 
+### Check model independence
+
+The `workflow.json` template already includes `model_identity`. In this example the producer uses `primary` and all other roles use `secondary`. The corresponding lines in `chain.env` look like this.
+
+```ini
+MODEL_PRODUCER=primary
+MODEL_CRITIC=secondary
+MODEL_REVIEWER=secondary
+MODEL_NFR=secondary
+MODEL_CONFORMANCE=secondary
+MODEL_SECURITY=secondary
+MODEL_DOCWRITER=secondary
+MODEL_EXPLAINER=secondary
+```
+
+In `workflow.json`, each name maps to a model ID and a family.
+
+```json
+{
+  "model_identity": {
+    "different_families": true,
+    "bindings": {
+      "primary": {"id": "a-1", "family": "a"},
+      "primary-alias": {"id": "a-1", "family": "a"},
+      "secondary": {"id": "b-1", "family": "b"}
+    }
+  }
+}
+```
+
+In `workflow.json`, `primary-alias` names the same model as `primary`. If you assign that alias to the reviewer, the controller blocks the run. With `different_families=true`, the producer and reviewer must use models from different families.
+
+The sample values `a-1`, `b-1`, `a` and `b` pass format validation. Without adapter observations, the controller cannot tell which models actually ran. Enter the actual model IDs and families in `bindings`. Check the names in both files against your project settings. Remove unused names. If some roles need other models, add them using the [binding rules](README.en.md#project-bindings).
+
+The controller checks bindings during installation verification and before execution. If an older configuration lacks this section, add it between sessions, verify the installation again and activate the profile. If the section is missing, `doctor` explains what to add. The old journal remains readable.
+
+Before acceptance, inspect `model_pair` in the `status` output. With `observed`, the adapter confirmed both models across all substantive calls. With `declared`, only the assignment is known for at least one role. Incomplete `model_observation` data from the adapter can leave a silent substitution undetected. A detected mismatch (`conflict`) blocks the result. Resolve the cause and follow the README rules for starting a new cycle.
+
 ## 2. Verify the installation and activate the profile
 
 From the component root, run `openspec --version` (this kit revision requires 1.13.1) and `openspec schema validate aef`. Run `python3 .claude/chain/check-placeholders.py` and fill any remaining slots. If the controller still needs to be pinned, the platform owner runs `python3 .claude/chain/aef.py verify --installation --freeze "$CONTROLLER"`, where `CONTROLLER` is a new absolute path outside the worktree. For the following steps, set the same variable to the pinned controller directory.
