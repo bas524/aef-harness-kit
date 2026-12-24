@@ -10,6 +10,10 @@ In the native profile the pinned `aef.py` launches stages. Disable project `Stop
 
 A role wrapper reads protocol version 1 JSON from standard input. The request specifies the role, model, `execution_id`, fresh context, contract, sources, `target_files`, `output_dir`, limits, and the router prompt. The wrapper returns one package in the earlier format on standard output. Use the request values for `spec` and `sdd_ref`. Evidence and `artifact` point to the wrapper’s own files in `output_dir`. After edits and checks, `fingerprint_command` returns `evidence_tree`. Checking roles have an empty `target_files` list. The explainer returns a Markdown explanation in `artifact`, which the controller publishes as `acceptance.md`. The docwriter verifies the prepared delta and preserves the reviewed criteria. A discrepancy requires fresh admission under the amended contract.
 
+The wrapper emits a single JSON object on stdout. It lists the actual output files in `evidence`. The model need not reformat its answer or list controller receipts. A renamed copy of the response cannot prove a check ran. Every link must work even if the controller has its own log.
+
+When the role finishes, the executor revokes write access to `output_dir` for the role and its descendants and retains the directory for recovery. The controller saves the response and artifact bytes, verifies required checks and commits the transition in a `package-consumed` event. After an interruption, `next` finishes only pending writes. An unknown outcome prevents a retry.
+
 This transport supersedes the standalone SDD paths and manual handoff writes in the earlier role instructions. All content, independence, verification, and stop requirements still apply. The controller writes state and verified decisions. Models may never invent them.
 
 ## Output locations

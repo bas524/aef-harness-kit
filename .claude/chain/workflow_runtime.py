@@ -373,7 +373,7 @@ class Runtime:
                 e
                 for e in reversed(events)
                 if e["kind"] == "state"
-                or e["kind"] in ("decision-consumed", "package-consumed")
+                or e["kind"] in ("decision-consumed", "package-consumed", "execution-started")
                 and "state" in e["data"]
             ),
             None,
@@ -381,7 +381,7 @@ class Runtime:
         state = (
             dict(
                 event["data"]["state"]
-                if event["kind"] in ("decision-consumed", "package-consumed")
+                if event["kind"] in ("decision-consumed", "package-consumed", "execution-started")
                 else event["data"]
             )
             if event
@@ -412,7 +412,7 @@ class Runtime:
         store.observe("state", state)
         return dict(state)
 
-    def status(self, change):
+    def status(self, change, *, retry_recovery=False):
         s = self.store(change)
         with s.lock():
             state = self._state(s)
@@ -430,6 +430,17 @@ class Runtime:
                     reason="archive recovery required",
                     next_action="archive",
                 )
+            if not retry_recovery:
+                history = s.events()
+                if history and history[-1]["kind"] == "recovery-stopped":
+                    stop = history[-1]["data"]
+                    interrupted = stop.get("interrupted", False)
+                    return dict(state, state="interrupted" if interrupted else "blocked",
+                                reason=stop["reason"], next_action="verify" if interrupted else None,
+                                decision_action=None)
+            if s.pending_publication():
+                return dict(state, state="interrupted", reason="unfinished publication",
+                            next_action="next", decision_action=None)
             if state["state"] == "complete":
                 return state
             c = load_contract(change, root=self.root)
@@ -472,19 +483,26 @@ class Runtime:
                 )
                 usable = bool(completed and completed["data"]["exit_code"] != 0)
                 reason = "supervisor lost, reconcile observed result before resuming"
+                if usable:
+                    reason = completed["data"].get("failure") or "execution-failed"
                 if completed and completed["data"]["exit_code"] == 0:
                     try:
+                        if completed["data"].get("failure"):
+                            raise ValueError(completed["data"]["failure"])
                         recovered = admission._json(
                             s.blob(completed["blobs"]["stdout"]).decode()
                         )
                         self._role_evidence(s, recovered, completed["data"])
                         usable = True
+                        reason = "confirmed result available for recovery by next"
                     except (ValueError, OSError, KeyError, TypeError) as exc:
                         reason = str(exc)
                 state.update(
                     state="blocked" if completed and not usable else "interrupted",
                     reason=reason,
-                    next_action="verify" if not completed else None,
+                    next_action="verify" if not completed else (
+                        "next" if usable and completed["data"]["exit_code"] == 0 else None
+                    ),
                     decision_action="resume" if usable else None,
                 )
                 if completed:
@@ -545,7 +563,7 @@ class Runtime:
             raise ValueError("target outside profile")
         with s.lock():
             previous = self._state(s)
-            if previous["state"] in ("running", "interrupted"):
+            if s.pending_publication() or previous["state"] in ("running", "interrupted"):
                 raise ValueError("unresolved execution")
             if previous.get("contract_hash") == c.contract_hash and previous.get(
                 "binding_hash"
@@ -643,7 +661,7 @@ class Runtime:
             self._save(s, state)
             event = s.observe(
                 "owner-decision",
-                {"record": record, "card": card},
+                {"record": record, "card": card, "source": source},
                 {"source": encoded(record)},
             )
             return {"decision_id": event["event_hash"], "card": card}
@@ -676,11 +694,16 @@ class Runtime:
                 for e in s.events()
             ):
                 return self.status(change)
-            if self.status(change)["state"] not in ("waiting", "interrupted"):
+            if s.pending_publication():
+                raise ValueError("complete publication before a decision")
+            visible = self.status(change)
+            if visible["state"] not in ("waiting", "interrupted"):
                 raise ValueError("not waiting for a fresh decision")
-            action = state.get("decision_action", "resume")
+            action = visible.get("decision_action") or "resume"
             self._decision(s, c, state, decision_id, action)
-            if self.status(change)["state"] == "interrupted":
+            if action in ("architecture", "resume"):
+                state.setdefault("permissions", []).append(decision_id)
+            if visible["state"] == "interrupted":
                 event = next(
                     (
                         e
@@ -759,7 +782,7 @@ class Runtime:
         if data["after"] != self.source_entries():
             raise ValueError("source changed after observation")
 
-    def _context(self, c, s, package, receipt):
+    def _context(self, c, s, package, receipt, draft=None):
         cfg = dict(self.cfg)
         profile = self._state(s)["profile"]
         cfg["SPECIALIST_GATES"] = " ".join(
@@ -771,10 +794,10 @@ class Runtime:
         ctx.native_contract = c
         ctx.native_runtime = self
         ctx.native_receipt = receipt
-        ctx.outdir = str(s.path)
+        ctx.outdir = str(draft or s.path)
         ctx.sdd = str(c.path.relative_to(self.root))
         ctx.spec = c.path.name
-        ctx.pkg = str(s.path / (package["stage"] + ".json"))
+        ctx.pkg = str(Path(ctx.outdir) / (package["stage"] + ".json"))
         ctx.raw = encoded(package)
         ctx.digest = digest(ctx.raw)
         atomic(ctx.pkg, ctx.raw)
@@ -788,13 +811,134 @@ class Runtime:
             raise ValueError("invalid role package")
         output = store.path / "outputs" / execution["execution_id"]
         try:
+            if not isinstance(package.get("status"), str) or not package.get("artifact"):
+                raise ValueError("missing package fields")
             evidence = {}
+            substantive = False
             for name in package.get("evidence", []):
                 file = safe_file(Path(name), output)
-                evidence[str(file.relative_to(output))] = file.read_bytes()
+                raw = file.read_bytes()
+                if not raw:
+                    raise ValueError("empty evidence")
+                evidence[str(file.relative_to(output))] = raw
+                try:
+                    duplicate = admission._json(raw.decode()) == package
+                except ValueError:
+                    duplicate = False
+                substantive |= not duplicate
+            if not substantive and (evidence or package["status"] not in ("paused", "escalated")):
+                raise ValueError("no evidence independent of response")
+            if package["stage"] == "explainer" and package["status"] == "explained":
+                file = safe_file(Path(package["artifact"]), output)
+                raw = file.read_bytes()
+                if not raw.strip():
+                    raise ValueError("empty explanation")
+                evidence[str(file.relative_to(output))] = raw
             return evidence
         except (ValueError, OSError, KeyError, TypeError) as exc:
             raise ValueError("invalid role evidence: " + str(exc)) from exc
+
+    def _revalidate(self, store, c, state, start):
+        """Recovery completes the existing authorization. Never mint a new one."""
+        if not start or "state" not in start["data"]:
+            raise ValueError("insufficient data for automatic recovery")
+        data = start["data"]
+        request = admission._json(store.blob(start["blobs"]["request"]).decode())
+        if (data["execution_id"] != state["execution_id"]
+                or data["inputs_hash"] != state["inputs_hash"]
+                or c.contract_hash != state["contract_hash"]
+                or self.binding_hash(state["profile"]) != state["binding_hash"]
+                or request["admission"] != read_json(store.path / "orchestrator.json")
+                or data["state"]["target_files"] != state["target_files"]
+                or data["state"]["profile"] != state["profile"]
+                or data["state"]["task"] != state["task"]
+                or digest(request) != data["request_hash"]):
+            raise ValueError("execution inputs changed")
+        if data["stage"] != "critic":
+            if data["admission_hash"] != digest((store.path / "critic.input.json").read_bytes()):
+                raise ValueError("critic admission changed")
+            if data["state"].get("architecture_decision") not in data["state"].get("permissions", []):
+                raise ValueError("missing architecture decision")
+        for ident in data["state"].get("permissions", []):
+            event = next((ev for ev in store.events() if ev["hash"] == ident
+                          and ev["kind"] == "owner-decision"), None)
+            if not event or not event["data"].get("source"):
+                raise ValueError("decision source unavailable")
+            old = event["data"]
+            if old["card"]["action"] == "architecture" and self._card(c, state, "architecture") != old["card"]:
+                raise ValueError("architecture scope changed")
+            if resolve_decision(self.config, old["source"], old["card"], self.root) != old["record"]:
+                raise ValueError("decision changed")
+        return request
+
+    def _stop_recovery(self, change, store, state, error, *, interrupted=False):
+        failure = {"execution_id": state["execution_id"], "reason": str(error),
+                   "interrupted": interrupted}
+        last = store.events()[-1]
+        if last["kind"] != "recovery-stopped" or last["data"] != failure:
+            store.observe("recovery-stopped", failure)
+        return self.status(change)
+
+    def _recover(self, change, store, state, pending):
+        start = store.latest("execution-started")
+        if not start or "state" not in start["data"]:
+            return dict(state, state="interrupted", reason="insufficient recovery data")
+        c = self.read_contract(state["task"])
+        request = self._revalidate(store, c, state, start)
+        eid = state["execution_id"]
+        completed = [ev for ev in store.events() if ev["kind"] == "execution-completed"
+                     and ev["data"]["execution_id"] == eid]
+        if not completed:
+            if pending:
+                raise ValueError("missing completed execution")
+            # verify observes this exact attempt. It never consumes the answer.
+            try:
+                current = self.verify(change, retry_recovery=True)
+            except (ValueError, OSError) as exc:
+                return self._stop_recovery(change, store, state, exc, interrupted=True)
+            if current["state"] != "interrupted":
+                return current
+            completed = [ev for ev in store.events() if ev["kind"] == "execution-completed"
+                         and ev["data"]["execution_id"] == eid]
+            if not completed:
+                return current
+        if len(completed) != 1:
+            raise ValueError("conflicting execution observations")
+        event, = completed
+        observed = event["data"]
+        if observed["exit_code"] != 0:
+            return dict(self.status(change), reason=observed.get("failure") or "execution-failed")
+        if observed.get("request_hash") != digest(request):
+            raise ValueError("observation request mismatch")
+        if observed["after"] != self.source_entries():
+            raise ValueError("source changed after observation")
+        package = admission._json(store.blob(event["blobs"]["stdout"]).decode())
+        if pending:
+            self._validate_observation(store, event, package, c, state)
+            if pending["data"]["receipt"] != event["hash"]:
+                raise ValueError("foreign publication")
+            store.publish(pending, c.path)
+            return state
+        return self.receive(change, package, {"event_hash": event["hash"], "blobs": event["blobs"]})
+
+    def _validate_observation(self, store, event, package, c, state):
+        data = event["data"]
+        if data.get("failure"):
+            raise ValueError(data["failure"])
+        files = self._role_evidence(store, package, data)
+        if {key: digest(value) for key, value in files.items()} != data.get("artifacts"):
+            raise ValueError("role evidence changed")
+        if data["role"] in ("reviewer", "nfr", "security", "conformance", "docwriter", "explainer"):
+            checks, problem = self._check_evidence(c, state)
+            if problem:
+                raise ValueError(problem)
+            if package["status"] in ("approved", "documented", "explained") and not checks["passed"]:
+                # NW-8: an eligible delivery exception still needs separate approval at archive.
+                failed = {key for key, ok in checks["requirements"].items() if not ok}
+                eligible = {rule["requirement_id"] for rule in self.config["exceptions"]
+                            if rule["action"] == "archive"}
+                if not failed or not failed <= eligible:
+                    raise ValueError("failed checks block positive review")
 
     def receive(self, change, package, receipt=None):
         if package.get("stage") == "breakdown":
@@ -824,8 +968,6 @@ class Runtime:
                 or package.get("spec") != c.path.name
             ):
                 raise ValueError("package names another task")
-            if package.get("iteration") != state["iteration"]:
-                raise ValueError("package iteration differs from execution")
             prior = next(
                 (
                     e
@@ -843,118 +985,129 @@ class Runtime:
                 if prior["data"]["package_hash"] != ph:
                     raise ValueError("different bytes for consumed execution")
                 return state
+            if package.get("iteration") != state["iteration"]:
+                raise ValueError("package iteration differs from execution")
             if data["package_hash"] != ph:
                 raise ValueError("package does not match observer")
-            evidence = self._role_evidence(s, package, data)
-            if evidence:
-                s.observe(
-                    "role-evidence", {"execution_id": data["execution_id"]}, evidence
-                )
-            ctx = self._context(c, s, package, data)
-            before_log = (
-                (s.path / "chain.log").read_text()
-                if (s.path / "chain.log").exists()
-                else ""
-            )
-            try:
-                route.route(ctx)
-            except route.StopChain:
-                pass
-            new_log = (s.path / "chain.log").read_text()[len(before_log) :]
-            events = {kind for kind, _ in route.journal_events(new_log)}
+            event = next(item for item in s.events() if item["hash"] == receipt["event_hash"])
+            self._validate_observation(s, event, package, c, state)
+            with s.route_workspace() as draft:
+                return self._route_transition(c, s, draft, package, data, receipt, state, ph)
+
+    def _route_transition(self, c, s, draft, package, data, receipt, state, ph):
+        publication = None
+        ctx = self._context(c, s, package, data, draft)
+        before_log = (
+            (s.path / "chain.log").read_text()
+            if (s.path / "chain.log").exists()
+            else ""
+        )
+        try:
+            route.route(ctx)
+        except route.StopChain:
+            pass
+        new_log = (draft / "chain.log").read_text()[len(before_log):].replace(str(draft), str(s.path))
+        if ctx.plan and "prompt" in ctx.plan:
+            ctx.plan["prompt"] = str(s.path / Path(ctx.plan["prompt"]).name)
+        events = {kind for kind, _ in route.journal_events(new_log)}
+        state.update(
+            last_receipt=receipt["event_hash"],
+            pending_plan=ctx.plan,
+            next_action=None,
+        )
+        if ctx.plan:
             state.update(
-                last_receipt=receipt["event_hash"],
-                pending_plan=ctx.plan,
-                next_action=None,
+                state="ready",
+                stage=ctx.plan["stage"],
+                next_action=ctx.plan["stage"],
+                reason="route plan",
+                iteration=ctx.plan["iteration"],
             )
-            if ctx.plan:
-                state.update(
-                    state="ready",
-                    stage=ctx.plan["stage"],
-                    next_action=ctx.plan["stage"],
-                    reason="route plan",
-                    iteration=ctx.plan["iteration"],
-                )
-                if package["stage"] == "producer" and package["status"] == "produced":
-                    state["review_plan"] = dict(ctx.plan)
-                    state["produced_code"] = data["after"]
-                    state["producer_execution"] = data["execution_id"]
-                    state.pop("reviewed_code", None)
-                if package["stage"] == "critic":
-                    state.update(
-                        state="waiting",
-                        reason="architecture approval required",
-                        decision_action="architecture",
-                        next_action=None,
-                    )
-                if package["stage"] == "reviewer" and package["status"] == "approved":
-                    state["reviewed_code"] = self.source_snapshot()
-                    state["reviewer_execution"] = data["execution_id"]
-                if package["status"] == "rejected":
-                    state.pop("reviewed_code", None)
-                    state["repeat_reason"] = {"rejected_receipt": receipt["event_hash"]}
-            elif "EXPLAINED" in events:
-                output = s.path / "outputs" / data["execution_id"]
-                explanation = safe_file(Path(package["artifact"]), output).read_bytes()
-                if not explanation.strip():
-                    raise ValueError("empty independent explanation")
-                atomic(c.path / "acceptance.md", explanation)
-                s.observe(
-                    "explanation-published",
-                    {"execution_id": data["execution_id"]},
-                    {"explanation": explanation},
-                )
+            if package["stage"] == "producer" and package["status"] == "produced":
+                state["review_plan"] = dict(ctx.plan)
+                state["produced_code"] = data["after"]
+                state["producer_execution"] = data["execution_id"]
+                state.pop("reviewed_code", None)
+            if package["stage"] == "critic":
                 state.update(
                     state="waiting",
-                    reason="acceptance required",
-                    decision_action="accept",
+                    reason="architecture approval required",
+                    decision_action="architecture",
+                    next_action=None,
                 )
-            elif "PARTIAL-COMPLETE" in events:
-                state.update(
-                    state="waiting",
-                    reason="PARTIAL-COMPLETE",
-                    decision_action=None,
-                    next_action="revise-contract",
-                )
-            elif events & {
-                "PAUSED",
-                "ESCALATED",
-                "CRITIC",
-                "CRITIC-LIMIT",
-                "ESCALATE",
-                "CEILING",
-            }:
-                state.update(
-                    state="waiting",
-                    reason=new_log.strip().splitlines()[-1],
-                    decision_action="resume",
-                )
-                if "PAUSED" in events:
-                    state["pending_plan"] = {
-                        "stage": package["stage"],
-                        "iteration": state["iteration"],
-                    }
-            else:
-                state.update(
-                    state="blocked",
-                    reason="router refused result",
-                    decision_action="resume",
-                )
-            s.observe(
-                "package-consumed",
-                {
-                    "execution_id": data["execution_id"],
-                    "package_hash": ph,
-                    "state": state,
-                },
-                {"route-log": new_log.encode()},
+            if package["stage"] == "reviewer" and package["status"] == "approved":
+                state["reviewed_code"] = self.source_snapshot()
+                state["reviewer_execution"] = data["execution_id"]
+            if package["status"] == "rejected":
+                state.pop("reviewed_code", None)
+                state["repeat_reason"] = {"rejected_receipt": receipt["event_hash"]}
+        elif "EXPLAINED" in events:
+            output = s.path / "outputs" / data["execution_id"]
+            explanation = safe_file(Path(package["artifact"]), output).read_bytes()
+            if not explanation.strip():
+                raise ValueError("empty independent explanation")
+            publication = (safe_file(c.path / "acceptance.md", self.root, missing=True), explanation)
+            state.update(
+                state="waiting",
+                reason="acceptance required",
+                decision_action="accept",
             )
-            return dict(state)
+        elif "PARTIAL-COMPLETE" in events:
+            state.update(
+                state="waiting",
+                reason="PARTIAL-COMPLETE",
+                decision_action=None,
+                next_action="revise-contract",
+            )
+        elif events & {
+            "PAUSED",
+            "ESCALATED",
+            "CRITIC",
+            "CRITIC-LIMIT",
+            "ESCALATE",
+            "CEILING",
+        }:
+            state.update(
+                state="waiting",
+                reason=new_log.strip().splitlines()[-1],
+                decision_action="resume",
+            )
+            if "PAUSED" in events:
+                state["pending_plan"] = {
+                    "stage": package["stage"],
+                    "iteration": state["iteration"],
+                }
+        else:
+            state.update(
+                state="blocked",
+                reason="router refused result",
+                decision_action="resume",
+            )
+        plan = s.publication_plan(draft, publication)
+        s.observe(
+            "package-consumed",
+            {
+                "execution_id": data["execution_id"],
+                "package_hash": ph,
+                "receipt": receipt["event_hash"],
+                "plan": plan,
+                "state": state,
+            },
+            {"route-log": new_log.encode()},
+        )
+        s.publish(s.latest("package-consumed"), c.path)
+        return dict(state)
 
     def next(self, change, *, profile="product", target_files=None):
         s = self.store(change)
+        # A caller already waiting for the same publication must not dispatch
+        # the next role when it eventually obtains the lock.
+        log = s.path / "events.jsonl"
+        seen = log.stat().st_size if log.exists() else 0
         with s.lock():
-            current = self.status(change)
+            current = self.status(change, retry_recovery=True)
+            if (log.stat().st_size if log.exists() else 0) != seen:
+                return self.status(change)
             selected = (
                 current.get("profile", profile)
                 if self._state(s).get("task")
@@ -963,6 +1116,11 @@ class Runtime:
             if not self.doctor(selected)["active"]:
                 return current
             state = self._state(s)
+            if current["state"] == "interrupted":
+                try:
+                    return self._recover(change, s, state, s.pending_publication())
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    return self._stop_recovery(change, s, state, exc)
             if state.get("task") is None:
                 if target_files is None:
                     return dict(current, reason="explicit target_files required")
@@ -1024,11 +1182,12 @@ class Runtime:
                 ctx.spec = c.path.name
                 route.check_critic_input(ctx, "next")
             if stage == "reviewer" and not self.check_results(c, state)["observed"]:
-                self.verify(change)
-                if not self.check_results(c, state)["observed"]:
+                self.verify(change, missing_only=True)
+                _, problem = self._check_evidence(c, state)
+                if problem:
                     state.update(
                         state="blocked",
-                        reason="mandatory check evidence missing",
+                        reason=problem,
                         next_action=None,
                     )
                     return self._save(s, state)
@@ -1121,6 +1280,10 @@ class Runtime:
                     "provider_usage": None,
                     "inputs_hash": state["inputs_hash"],
                     "supervisor_pid": os.getpid(),
+                    "state": state,
+                    "request_hash": digest(request),
+                    "admission_hash": (digest((s.path / "critic.input.json").read_bytes())
+                                       if stage != "critic" else None),
                     "before": before,
                     "task": state["task"],
                     "worktree_id": s.worktree_id,
@@ -1128,7 +1291,6 @@ class Runtime:
                 },
                 input_bytes,
             )
-            self._save(s, state)
         # Do not hold the task lock while a subprocess is executing: a repeated next can observe running.
         try:
             result = run_protected(
@@ -1222,16 +1384,30 @@ class Runtime:
                     error = data["reason"]
             else:
                 data["model_identity"] = "declared"
-            receipt = s.observe(
-                "execution-completed" if code is not None else "execution-unresolved",
-                data,
-                {"stdout": stdout.encode(), "stderr": stderr.encode()},
-            )
+            data["request_hash"] = digest(request)
+            blobs = {"stdout": stdout.encode(), "stderr": stderr.encode()}
             if not error:
                 try:
-                    self._role_evidence(s, package, data)
-                except ValueError as exc:
+                    files = self._role_evidence(s, package, data)
+                    data["artifacts"] = {k: digest(v) for k, v in files.items()}
+                    blobs.update({"output/" + k: v for k, v in files.items()})
+                    changed = {n for n in set(before) | set(after) if before.get(n) != after.get(n)}
+                    if not changed <= set(request["target_files"]):
+                        raise ValueError("write outside observed target set")
+                    data["deleted"] = sorted(n for n in changed if not after.get(n))
+                    for name in changed - set(data["deleted"]):
+                        content = safe_file(self.root / name, self.root).read_bytes()
+                        if digest(content) != after[name]["sha256"]:
+                            raise ValueError("source changed during observation")
+                        blobs["after/" + name] = content
+                    if stage == "producer" and package["status"] == "produced" and package.get("evidence_tree") != digest(after):
+                        raise ValueError("stale producer evidence")
+                except (ValueError, OSError) as exc:
                     error = str(exc)
+            data["failure"] = error
+            receipt = s.observe(
+                "execution-completed" if code is not None else "execution-unresolved", data, blobs
+            )
             if error or reconciled:
                 retryable = error in (
                     "launch-failed",
@@ -1246,15 +1422,20 @@ class Runtime:
                         if interrupted
                         else "waiting" if retryable else "blocked"
                     ),
-                    reason=error or "observed result recovered, human resume required",
+                    reason=error or "observed result recovered, next can finish the transition",
                     decision_action="resume" if usable else None,
                     next_action="verify" if error == "interrupted" else None,
                     last_receipt=receipt["event_hash"],
                 )
-                return self._save(s, state)
+                saved = self._save(s, state)
+                if error == "write outside observed target set":
+                    raise ValueError(error)
+                return saved
             try:
                 return self.receive(change, package, receipt)
             except (ValueError, OSError, KeyError) as exc:
+                if s.pending_publication():
+                    raise
                 state.update(
                     state="blocked",
                     reason=str(exc),
@@ -1264,14 +1445,19 @@ class Runtime:
                 self._save(s, state)
                 raise
 
-    def verify(self, change):
+    def verify(self, change, *, missing_only=False, retry_recovery=False):
         s = self.store(change)
         c = load_contract(change, root=self.root)
         state = self._state(s)
         if not self.doctor(state["profile"])["active"]:
             raise ValueError("installation not active")
-        current = self.status(change)
+        current = self.status(change, retry_recovery=retry_recovery)
         if current["state"] == "interrupted":
+            if s.pending_publication() or any(
+                ev["kind"] == "execution-completed" and ev["data"]["execution_id"] == state["execution_id"]
+                for ev in s.events()
+            ):
+                return current
             started = next(
                 e
                 for e in reversed(s.events())
@@ -1295,9 +1481,12 @@ class Runtime:
             ) != digest(request):
                 raise ValueError("observation belongs to another execution")
             with s.lock():
-                current = self.status(change)
+                current = self.status(change, retry_recovery=retry_recovery)
                 if current["execution_id"] != state["execution_id"] or current["state"] != "interrupted":
                     raise ValueError("execution changed during observation")
+                if any(ev["kind"] == "execution-completed"
+                       and ev["data"]["execution_id"] == state["execution_id"] for ev in s.events()):
+                    return current
                 return self._finish_execution(change, observed, reconciled=True)
         if current["reason"] == "reviewed code changed":
             if (
@@ -1334,7 +1523,13 @@ class Runtime:
         profile = self.config["profiles"][state["profile"]]
         plan = admission.read_plan(c.text)
         scope = set(plan["allowed"]) if plan else reqs
+        known = {event["data"]["check_hash"] for event in s.events()
+                 if missing_only and event["kind"] == "verification"
+                 and event["data"]["inputs_hash"] == state["inputs_hash"]
+                 and event["data"]["code_hash"] == digest(before)}
         for check in profile["checks"]:
+            if digest(check) in known:
+                continue
             if not set(check["requirement_ids"]) <= reqs:
                 raise ValueError("unknown check requirement")
             if not set(check["requirement_ids"]) <= scope:
@@ -1380,17 +1575,21 @@ class Runtime:
         return results
 
     def check_results(self, c, state):
+        return self._check_evidence(c, state)[0]
+
+    def _check_evidence(self, c, state):
         latest = {}
+        stale = set()
         s = self.store(c.path)
         snapshot = self.source_snapshot()
         for event in s.events():
             d = event["data"]
-            if (
-                event["kind"] == "verification"
-                and d["inputs_hash"] == state["inputs_hash"]
-                and d["code_hash"] == snapshot
-            ):
+            if event["kind"] != "verification":
+                continue
+            if d["inputs_hash"] == state["inputs_hash"] and d["code_hash"] == snapshot:
                 latest[d["check_hash"]] = event
+            else:
+                stale.add(d["check_hash"])
         plan = admission.read_plan(c.text)
         all_ids = set(plan["allowed"]) if plan else {r["id"] for r in c.requirements}
         required = [
@@ -1405,14 +1604,19 @@ class Runtime:
             passed = bool(event and event["data"]["exit_code"] == 0)
             for rid in check["requirement_ids"]:
                 results[rid] = results[rid] and passed
+        missing = {digest(check) for check in required} - latest.keys()
+        problem = None
+        if not all_ids <= coverage or missing - stale:
+            problem = "mandatory check evidence missing"
+        elif missing:
+            problem = "mandatory check evidence belongs to another revision"
         return {
             "passed": all_ids <= coverage
             and all(results.get(rid, False) for rid in all_ids),
-            "observed": all_ids <= coverage
-            and all(digest(check) in latest for check in required),
+            "observed": problem is None,
             "requirements": results,
             "receipts": sorted(e["hash"] for e in latest.values()),
-        }
+        }, problem
 
     def require_full_result(self, c, state):
         if admission.read_plan(c.text) is not None:
