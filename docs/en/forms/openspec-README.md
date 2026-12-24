@@ -54,12 +54,12 @@ The `ID:` line after the `SHALL` statement comes from the SDD and survives trans
 
 ## Tool
 
-`.claude/chain/openspec.py` implements the necessary subset of the official CLI without dependencies. The directory layout remains readable by `openspec`.
+`.aef/checks/openspec.py` implements the necessary subset of the official CLI without dependencies. The directory layout remains readable by `openspec`.
 
 ```sh
-python3 .claude/chain/openspec.py validate            # all current specifications
-python3 .claude/chain/openspec.py validate <NN-slug>  # include this change's deltas
-python3 .claude/chain/openspec.py archive  <NN-slug>  # merge deltas and move to archive/ at the human boundary
+python3 .aef/checks/openspec.py validate            # all current specifications
+python3 .aef/checks/openspec.py validate <NN-slug>  # include this change's deltas
+python3 .aef/checks/openspec.py archive  <NN-slug>  # merge deltas and move to archive/ at the human boundary
 ```
 
 ## Capabilities

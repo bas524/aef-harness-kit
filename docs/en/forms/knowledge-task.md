@@ -6,7 +6,7 @@ Keep tool-readable field names and values exactly as shown. The source and this 
 
 A separate task updates product knowledge in `{{PRODUCT_KB}}` (Volume IV §10.6). For an accepted implementation, a human opens the task at the acceptance boundary with the component MR and links to it in the MR description. For a change to the meaning of an existing domain concept, open it when the component task pauses under `Stop-conditions`. Accept the knowledge MR before coding resumes.
 
-Use `.claude/chain/kb-task.py open` to work in a separate copy of `{{PRODUCT_KB}}`. Write only the target files below. Component code is read-only. Keep the clone identified by `PRODUCT_KB_PATH` read-only, since component task sessions use it.
+Use `.aef/checks/kb-task.py open` to work in a separate copy of `{{PRODUCT_KB}}`. Write only the target files below. Component code is read-only. Keep the clone identified by `PRODUCT_KB_PATH` read-only, since component task sessions use it.
 
 - **MR компонента:** Component MR. Link to the merge request.
 - **SDD:** Give the path.
@@ -40,7 +40,7 @@ Use `.claude/chain/kb-task.py open` to work in a separate copy of `{{PRODUCT_KB}
 | Knowledge MR contains an incorrect description | Correct the delta and reopen the MR. |
 | Accepted behavior differs from the product function | Treat it as a post-acceptance defect. The product owner makes a Business Priority decision to fix or revert the behavior in a new component task. Past an irreversible boundary, reversion is impossible and the defect is an incident. Keep the knowledge task waiting, then describe the code in effect. |
 
-The component acceptance decision covers the user-visible behavior before enablement. Acceptance of the knowledge MR covers only its description. Before opening the knowledge MR, run `.claude/chain/kb-task.py check <task-directory>` and require exit code 0. It detects writes outside the target set after they occur. Execution still requires a sandbox.
+The component acceptance decision covers the user-visible behavior before enablement. Acceptance of the knowledge MR covers only its description. Before opening the knowledge MR, run `.aef/checks/kb-task.py check <task-directory>` and require exit code 0. It detects writes outside the target set after they occur. Execution still requires a sandbox.
 
 ## Составное намерение
 

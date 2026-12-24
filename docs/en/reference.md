@@ -68,7 +68,7 @@ Critic disputes. Register the attempt before adjudication. The question, origina
 
 - Each stage receives only its declared inputs. Use a fresh process or equivalent isolation to exclude the author’s reasoning history.
 - The session-end hook invokes the router. Its code chooses the transition by stage and status. By default it prints the command. Enable dispatch explicitly to run the next stage. An unknown status, unknown gate or incomplete packet stops the chain. A missing launch wrapper also blocks dispatch. If a stopped stage has no consultation row, the owner must decide.
-- When a tool launches the same role as a subagent and as a separate process, set both calibration columns to the same model. The two columns are specific to this implementation.
+- Set each executable role’s model and wrapper in `.aef/policies/chain.env`. Record the rationale in `.aef/policies/CALIBRATION.md`. If you also run the role as a subagent, select the same model in the client settings.
 - A stage finishes by writing its packet. Starting a background command does not complete the stage.
 - A review report (K4) belongs to the revision reviewed. Keep its original references and execution conditions.
 

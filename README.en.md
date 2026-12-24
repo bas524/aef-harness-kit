@@ -4,6 +4,8 @@
 
 Build software with the *Agentic Engineering Framework*. A team describes a change in OpenSpec, a producer implements it, and an independent reviewer checks the result. Once the owner accepts the change, the repository holds the code, its test and the accepted capability specification.
 
+The protected controller uses protocol 1. Change the wrapper and its binding, then verify and activate the new installation. The optional Claude adapter only handles legacy events.
+
 Copyright 2026 Александр Бычук (Alexander Bychuk). The kit’s code, instructions and templates are licensed under the [Apache License 2.0](LICENSE).
 
 ## 🚀 Try a simple example

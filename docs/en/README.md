@@ -18,42 +18,42 @@ Choose an edition below. Commands, field names and required headings retain thei
 
 | Документ · Document | Русский | English |
 |---|---|---|
-| `analyst` | [RU](../../.claude/agents/analyst.md) | [EN](roles/analyst.md) |
-| `doc-writer` | [RU](../../.claude/agents/doc-writer.md) | [EN](roles/doc-writer.md) |
-| `explainer` | [RU](../../.claude/agents/explainer.md) | [EN](roles/explainer.md) |
-| `knowledge-gardener` | [RU](../../.claude/agents/knowledge-gardener.md) | [EN](roles/knowledge-gardener.md) |
-| `orchestrator` | [RU](../../.claude/agents/orchestrator.md) | [EN](roles/orchestrator.md) |
-| `platform-agent` | [RU](../../.claude/agents/platform-agent.md) | [EN](roles/platform-agent.md) |
-| `producer` | [RU](../../.claude/agents/producer.md) | [EN](roles/producer.md) |
-| `reviewer` | [RU](../../.claude/agents/reviewer.md) | [EN](roles/reviewer.md) |
-| `spec-critic` | [RU](../../.claude/agents/spec-critic.md) | [EN](roles/spec-critic.md) |
-| `specialist-conformance` | [RU](../../.claude/agents/specialist-conformance.md) | [EN](roles/specialist-conformance.md) |
-| `specialist-nfr` | [RU](../../.claude/agents/specialist-nfr.md) | [EN](roles/specialist-nfr.md) |
-| `specialist-security` | [RU](../../.claude/agents/specialist-security.md) | [EN](roles/specialist-security.md) |
+| `analyst` | [RU](../../.aef/roles/analyst.md) | [EN](roles/analyst.md) |
+| `doc-writer` | [RU](../../.aef/roles/doc-writer.md) | [EN](roles/doc-writer.md) |
+| `explainer` | [RU](../../.aef/roles/explainer.md) | [EN](roles/explainer.md) |
+| `knowledge-gardener` | [RU](../../.aef/roles/knowledge-gardener.md) | [EN](roles/knowledge-gardener.md) |
+| `orchestrator` | [RU](../../.aef/roles/orchestrator.md) | [EN](roles/orchestrator.md) |
+| `platform-agent` | [RU](../../.aef/roles/platform-agent.md) | [EN](roles/platform-agent.md) |
+| `producer` | [RU](../../.aef/roles/producer.md) | [EN](roles/producer.md) |
+| `reviewer` | [RU](../../.aef/roles/reviewer.md) | [EN](roles/reviewer.md) |
+| `spec-critic` | [RU](../../.aef/roles/spec-critic.md) | [EN](roles/spec-critic.md) |
+| `specialist-conformance` | [RU](../../.aef/roles/specialist-conformance.md) | [EN](roles/specialist-conformance.md) |
+| `specialist-nfr` | [RU](../../.aef/roles/specialist-nfr.md) | [EN](roles/specialist-nfr.md) |
+| `specialist-security` | [RU](../../.aef/roles/specialist-security.md) | [EN](roles/specialist-security.md) |
 
 ## Навыки · Skills
 
 | Документ · Document | Русский | English |
 |---|---|---|
-| `adr-write` | [RU](../../.claude/skills/adr-write/SKILL.md) | [EN](skills/adr-write.md) |
-| `change-brief` | [RU](../../.claude/skills/change-brief/SKILL.md) | [EN](skills/change-brief.md) |
-| `cross-model-review` | [RU](../../.claude/skills/cross-model-review/SKILL.md) | [EN](skills/cross-model-review.md) |
-| `doc-write` | [RU](../../.claude/skills/doc-write/SKILL.md) | [EN](skills/doc-write.md) |
-| `implement` | [RU](../../.claude/skills/implement/SKILL.md) | [EN](skills/implement.md) |
-| `milestone-status` | [RU](../../.claude/skills/milestone-status/SKILL.md) | [EN](skills/milestone-status.md) |
-| `nfr-gate` | [RU](../../.claude/skills/nfr-gate/SKILL.md) | [EN](skills/nfr-gate.md) |
-| `requirement-breakdown` | [RU](../../.claude/skills/requirement-breakdown/SKILL.md) | [EN](skills/requirement-breakdown.md) |
-| `security-review` | [RU](../../.claude/skills/security-review/SKILL.md) | [EN](skills/security-review.md) |
-| `spec-critique` | [RU](../../.claude/skills/spec-critique/SKILL.md) | [EN](skills/spec-critique.md) |
-| `verify` | [RU](../../.claude/skills/verify/SKILL.md) | [EN](skills/verify.md) |
+| `adr-write` | [RU](../../.aef/skills/adr-write.md) | [EN](skills/adr-write.md) |
+| `change-brief` | [RU](../../.aef/roles/explainer.md#change-brief) | [EN](roles/explainer.md#change-brief) |
+| `cross-model-review` | [RU](../../.aef/roles/reviewer.md#cross-model-review) | [EN](roles/reviewer.md#cross-model-review) |
+| `doc-write` | [RU](../../.aef/roles/doc-writer.md#doc-write) | [EN](roles/doc-writer.md#doc-write) |
+| `implement` | [RU](../../.aef/roles/producer.md#implement) | [EN](roles/producer.md#implement) |
+| `milestone-status` | [RU](../../.aef/skills/milestone-status.md) | [EN](skills/milestone-status.md) |
+| `nfr-gate` | [RU](../../.aef/roles/specialist-nfr.md#nfr-gate) | [EN](roles/specialist-nfr.md#nfr-gate) |
+| `requirement-breakdown` | [RU](../../.aef/roles/analyst.md#requirement-breakdown) | [EN](roles/analyst.md#requirement-breakdown) |
+| `security-review` | [RU](../../.aef/roles/specialist-security.md#security-review) | [EN](roles/specialist-security.md#security-review) |
+| `spec-critique` | [RU](../../.aef/roles/spec-critic.md#spec-critique) | [EN](roles/spec-critic.md#spec-critique) |
+| `verify` | [RU](../../.aef/skills/verify.md) | [EN](skills/verify.md) |
 
 ## Протокол и конфигурация · Protocol and configuration
 
 | Документ · Document | Русский | English |
 |---|---|---|
-| `CALIBRATION` | [RU](../../.claude/chain/CALIBRATION.md) | [EN](chain/CALIBRATION.md) |
-| `HANDOFF` | [RU](../../.claude/chain/HANDOFF.md) | [EN](chain/HANDOFF.md) |
-| `chain` | [RU](../../.claude/chain/chain.env) | [EN](chain/chain-env.md) |
+| `CALIBRATION` | [RU](../../.aef/policies/CALIBRATION.md) | [EN](chain/CALIBRATION.md) |
+| `HANDOFF` | [RU](../../.aef/policies/HANDOFF.md) | [EN](chain/HANDOFF.md) |
+| `chain` | [RU](../../.aef/policies/chain.env) | [EN](chain/chain-env.md) |
 | `metadata` | [RU](../../openspec/schemas/aef/metadata.yaml) | [EN](forms/schema.md) |
 | `schema` | [RU](../../openspec/schemas/aef/schema.yaml) | [EN](forms/schema.md) |
 

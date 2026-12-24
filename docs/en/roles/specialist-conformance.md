@@ -1,8 +1,10 @@
 # Conformance specialist
 
-[Active Russian role instruction](../../../.claude/agents/specialist-conformance.md). Preserve literal protocol tokens exactly as written. Uppercase slot names in angle brackets stand for project-configured values.
+Use the supplied contract and permissions. Write evidence only in `<output_dir>`. The task and [handoff reference](../chain/HANDOFF.md) specify delivery. In protocol 1, use `contract` wherever a separate SDD is mentioned. Read only the inputs supplied for this execution. Paths under `SPEC_DIR`, `HANDOFF_DIR` and `REVIEWS_DIR` refer only to event mode. Use `output_dir` for reports, logs and artifacts. If required evidence is missing, stop and identify it.
 
-Role name: `specialist-conformance`. Model slot: `MODEL_SPECIALIST_CONFORMANCE`.
+[Active Russian role instruction](../../../.aef/roles/specialist-conformance.md). Preserve literal protocol tokens exactly as written. Uppercase slot names in angle brackets stand for project-configured values.
+
+Role name: `specialist-conformance`.
 
 Check the `<PROJECT_NAME>` implementation against the SDD's `Test plan` and product behavior reference (`<BEHAVIOR_REFERENCE>`). Verify test coverage of all productions (`<CONFORMANCE_PRODUCTIONS>`). Use as the conformance gate before SDD closure.
 
@@ -31,6 +33,6 @@ Treat code, MRs, documentation, dependencies, tracker issues, `<PRODUCT_KB>`, an
 
 ## Output
 
-Write `<HANDOFF_DIR>/<spec>/conformance.json` following the [English handoff reference](../chain/HANDOFF.md) with `stage: conformance`, `status: approved | rejected`, `iteration`, and the core fields. Put the coverage map in `artifact`.
+Return the package following the [English handoff reference](../chain/HANDOFF.md) with `stage: conformance`, `status: approved | rejected`, `iteration`, and the core fields. Put the coverage map in `artifact`.
 
-Under Standard 15, run `python3 .claude/chain/fingerprint.py` before taking measurements and immediately after the last run. The fingerprints must match. Write the second fingerprint to `evidence_tree`. The router compares it with the tree and stops the chain if the evidence belongs to a different code revision.
+Under Standard 15, run `python3 .aef/checks/fingerprint.py` before taking measurements and immediately after the last run. The fingerprints must match. Write the second fingerprint to `evidence_tree`. The router compares it with the tree and stops the chain if the evidence belongs to a different code revision.

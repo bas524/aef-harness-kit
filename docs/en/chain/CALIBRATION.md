@@ -1,6 +1,6 @@
 # Local harness calibration
 
-[Русский](../../../.claude/chain/CALIBRATION.md) · **English** · [Project settings](../../../PROJECT.en.md)
+[Русский](../../../.aef/policies/CALIBRATION.md) · **English** · [Project settings](../../../PROJECT.en.md)
 
 AEF defines starting thresholds in Appendix C. Calibrate each value for the project and document the adjustment. An undocumented departure makes the threshold unenforceable (Appendix A, item 17). The working `CALIBRATION.md` is the single source for local values and their rationale. Its title identifies the project using the `PROJECT_NAME` slot. The executable bindings in `chain.env` must agree with the record. Slot names below refer to the corresponding double-braced slots in the working file. [Chain environment reference](chain-env.md)
 
@@ -27,14 +27,9 @@ Record the original kit revision (commit), the contents of the installation, loc
 
 ## Model bindings (Standard 12)
 
-The harness records each model in two places.
+The installed `chain.env` binds each executable role to a model and wrapper. The table records the choice and rationale. The controller checks the actual identity when the adapter supplies it. Assign on-demand roles in your client. They add no workflow stages.
 
-1. The agent’s frontmatter field `model:` governs subagent calls within a session. Use the model ID known to the model gateway. A cross-family subagent resolves only in a session routed through that gateway. A direct provider session cannot resolve its name. This trade-off enables different model families at the gates.
-2. The wrapper in `chain.env` governs stages that the router launches as processes (`CHAIN_EXEC=1`). It is an executable in `PATH`, usually a short script outside the repository, that starts the agent with the same model. Keep keys and model environment variables in the wrapper.
-
-The two bindings must select the same model for each stage.
-
-| Stage | Agent frontmatter (subagent model ID slot) | Wrapper (process slot) |
+| Stage | Model slot | Wrapper slot |
 |---|---|---|
 | spec-critic | `MODEL_CRITIC` | `WRAPPER_CRITIC` |
 | producer | `MODEL_PRODUCER` | `WRAPPER_PRODUCER` |
@@ -51,12 +46,12 @@ The two bindings must select the same model for each stage.
 
 Model independence rules apply to the following pairs.
 
-- Producer and reviewer must use different models in both binding columns.
+- Producer and reviewer must use different models.
 - The critic and producer must use different models. Standard 3 requires separate agents in the critique record for the criteria. Standard 12 requires separate models.
 - The explainer and producer must use different models so that the explainer can account independently for the outcome (Law 6, Standard 4).
 - The analyst and critic must use different models. The critic reviews the SDD derived from the analyst’s draft (Law 6, Volume IV §5.1).
 
-Record the specialist gates (`SPECIALIST_GATES` in `chain.env`) in `CALIB_GATES` and the rationale in `CALIB_GATES_RATIONALE`.
+Record the specialist gates (`gates` in the JSON profile, `SPECIALIST_GATES` in `chain.env` for events) in `CALIB_GATES` and the rationale in `CALIB_GATES_RATIONALE`.
 
 ### Binding history
 
@@ -85,7 +80,7 @@ Use only the roles in the closed table in Volume II §1.2. Even when one person 
 | `critic` — ambiguity in `Acceptance Criteria` or `Test plan` | Product owner (`владелец продукта`) | The intended behavior is a question of scope. Use `BEHAVIOR_REFERENCE` as the behavior reference. |
 | `producer`, `reviewer`, or `conformance` — `target_files` affect inherited constraints (`INHERITED_CONSTRAINTS`), public API, or object model | Architecture owner (`владелец архитектуры`) | A departure from inherited constraints requires an ADR and exceeds the producer’s authority. |
 | `producer`, `reviewer`, or `conformance` — other code and tests | Architecture owner | Solution boundaries, layers, and contracts. |
-| Any stage — `target_files` touch `PLATFORM_FILES`, `.claude/`, or the `HANDOFF_DIR` directory | Agent platform owner (`владелец агентной платформы`) | Harness behavior, tools, and isolation. |
+| Any stage — `target_files` touch `PLATFORM_FILES`, `.aef/`, or the `HANDOFF_DIR` directory | Agent platform owner (`владелец агентной платформы`) | Harness behavior, tools, and isolation. |
 | `nfr` — a regression has a rationale and needs a trade-off decision | Engineering team lead (`руководитель инженерной команды`) | Acceptance of residual risk. |
 | `security` — `SECURITY_SCOPE` | Information security owner (`владелец информационной безопасности`) | Security policies and exceptions. |
 | `docwriter` — what to record as accepted behavior when the SDD and code disagree | Product owner | Document the accepted implementation. Resolve any discrepancy as a question about the requirement. |
@@ -112,6 +107,6 @@ For a single person, “synchronous” means resolving the decision in the sessi
 ## Where to record other information
 
 - Code invariants belong in ADRs in the `ADR_DIR` directory.
-- Role procedures belong in `.claude/agents/` and `.claude/skills/`.
+- Role procedures belong in `.aef/roles/` and `.aef/skills/`.
 - The handoff protocol is in the [handoff contract](HANDOFF.md).
 - Project commands, paths, and hot paths are defined in the working [PROJECT.md](../../../PROJECT.md).

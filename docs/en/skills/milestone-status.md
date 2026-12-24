@@ -1,6 +1,6 @@
 # milestone-status
 
-[Russian source](../../../.claude/skills/milestone-status/SKILL.md)
+[Russian source](../../../.aef/skills/milestone-status.md)
 
 Keep tool-readable field names and values exactly as shown. The source and this reference use double braces for project slots. Substitute configured values before running examples.
 
@@ -12,7 +12,7 @@ Set `done` only after the reviewer and every gate have supplied `approved` packe
 
 ## Procedure
 
-0. Archive the delta with `python3 .claude/chain/openspec.py archive <NN>-<slug>`. Require zero errors and include the merge into `{{OPENSPEC_DIR}}/specs/` in the closure commit. If the change record is missing, the gardener documents the behavior retrospectively.
+0. Archive the delta with `python3 .aef/checks/openspec.py archive <NN>-<slug>`. Require zero errors and include the merge into `{{OPENSPEC_DIR}}/specs/` in the closure commit. If the change record is missing, the gardener documents the behavior retrospectively.
 1. Change `planned` to `done` on the task row in `{{TASKS_DIR}}/PLAN.md`. State what was implemented and identify the test that confirms it.
 2. Record the next step according to dependencies in `{{TASKS_DIR}}/CONTINUE-HERE.md`.
 3. For a decision that changed an invariant, verify the ADR exists (`adr-write`).

@@ -70,13 +70,13 @@ MODIFIED, который меняет идентификатор, и дубли�
 
 ## Инструмент
 
-`.claude/chain/openspec.py` реализует нужное подмножество официального CLI без зависимостей,
+`.aef/checks/openspec.py` реализует нужное подмножество официального CLI без зависимостей,
 а раскладка остаётся читаемой настоящим `openspec`.
 
 ```
-python3 .claude/chain/openspec.py validate            # все спецификации-факты
-python3 .claude/chain/openspec.py validate <NN-slug>  # и дельты изменения
-python3 .claude/chain/openspec.py archive  <NN-slug>  # слияние дельт и перенос в archive/ (рубеж человека)
+python3 .aef/checks/openspec.py validate            # все спецификации-факты
+python3 .aef/checks/openspec.py validate <NN-slug>  # и дельты изменения
+python3 .aef/checks/openspec.py archive  <NN-slug>  # слияние дельт и перенос в archive/ (рубеж человека)
 ```
 
 ## Возможности (по объектной модели, не по доработкам)

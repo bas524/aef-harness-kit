@@ -19,7 +19,7 @@ import unittest
 from unittest.mock import patch
 
 KIT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(KIT / ".claude/chain"))
+sys.path.insert(0, str(KIT / ".aef/checks"))
 
 
 def git(root, *args):
@@ -45,10 +45,13 @@ def meta():
 
 
 class Fixture:
-    def __init__(self, folder):
+    def __init__(self, folder, *, installed_config=None):
         folder = Path(folder).resolve()
         self.root = Path(folder) / "component"
-        self.root.mkdir()
+        if not installed_config:
+            self.root.mkdir()
+            for name in ("roles", "skills", "policies"):
+                shutil.copytree(KIT / ".aef" / name, self.root / ".aef" / name)
         git(self.root, "init", "-q")
         git(self.root, "config", "user.name", "Fixture")
         git(self.root, "config", "user.email", "fixture@example.invalid")
@@ -139,7 +142,7 @@ ID: REQ-1
         )
         put(self.root / "src/feature.py", "VALUE = 1\n")
         put(self.root / "tests/feature.py", "def test_result():\n    assert True\n")
-        self.config_path = self.root / "workflow.json"
+        self.config_path = self.root / (installed_config or "workflow.json")
         self.store = Path(folder) / "control"
         self.transport = Path(folder) / "human"
         self.transport.mkdir()
@@ -205,12 +208,12 @@ ID: REQ-1
         }
         self.save_config()
         env = (
-            'WORKFLOW_CONFIG="workflow.json"\nWORKFLOW_STORE="'
+            f'WORKFLOW_CONFIG="{self.config_path.relative_to(self.root)}"\nWORKFLOW_STORE="'
             + str(self.store)
             + '"\n'
         )
         env += 'REQ_ID_PATTERN="REQ-[0-9]+"\nCOMPONENT="demo"\nENTITY_KINDS="module type config test-suite"\n'
-        env += 'PRODUCT_KB_PATH="—"\nPILOT_UNTIL="—"\nPILOT_RECORD="—"\nREVIEWS_DIR="reviews"\nPLATFORM_FILES=".claude/"\nCHAIN_MAX_CRITIC_ROUNDS="5"\n'
+        env += 'PRODUCT_KB_PATH="—"\nPILOT_UNTIL="—"\nPILOT_RECORD="—"\nREVIEWS_DIR="reviews"\nPLATFORM_FILES=".aef/"\nCHAIN_MAX_CRITIC_ROUNDS="5"\n'
         env += 'HANDOFF_DIR="handoffs"\nOPENSPEC_DIR="openspec"\nTEST_DIR="tests"\n'
         for role in [
             "CRITIC",
@@ -225,7 +228,7 @@ ID: REQ-1
             env += (
                 f'MODEL_{role}="fixture-{role.lower()}"\nWRAPPER_{role}="{adapter}"\n'
             )
-        put(self.root / ".claude/chain/chain.env", env)
+        put(self.root / ".aef/policies/chain.env", env)
         git(self.root, "add", ".")
         git(self.root, "commit", "-qm", "contract")
 
@@ -370,7 +373,7 @@ class NativeWorkflow(unittest.TestCase):
         blob = git(kb, "rev-parse", f"{commit}:{source}")
         refs = [f"product-kb:{source}@{commit}#{anchor}" for anchor in ("format", "units")]
         f = self.f
-        env = f.root / ".claude/chain/chain.env"
+        env = f.root / ".aef/policies/chain.env"
         put(env, env.read_text().replace('PRODUCT_KB_PATH="—"', 'PRODUCT_KB_PATH="../product-kb"'))
         sources = "".join(f"Источник: `{ref}`\n" for ref in refs)
         put(f.spec, f.spec.read_text().replace("#### Scenario:", sources + "#### Scenario:"))
@@ -650,7 +653,7 @@ class NativeWorkflow(unittest.TestCase):
         r = subprocess.run(
             [
                 sys.executable,
-                str(KIT / ".claude/chain/openspec.py"),
+                str(KIT / ".aef/checks/openspec.py"),
                 "archive",
                 "01-feature",
             ],
@@ -701,8 +704,7 @@ class NativeWorkflow(unittest.TestCase):
         """UT-3. One role template and exact observed bytes at the human gate."""
         template = "openspec/schemas/aef/templates/acceptance.md"
         route = importlib.import_module("route")
-        for source in (route.PROMPT_EXPLAINER, (KIT / ".claude/agents/explainer.md").read_text(),
-                       (KIT / ".claude/skills/change-brief/SKILL.md").read_text()):
+        for source in (route.PROMPT_EXPLAINER, (KIT / ".aef/roles/explainer.md").read_text()):
             self.assertIn(template, source)
             self.assertNotIn("templates/change-brief.md", source)
         engine = self.f.engine()
@@ -1271,7 +1273,7 @@ class NativeWorkflow(unittest.TestCase):
                 ctx.plan["stage"] if ctx.plan else None, expected, (stage, status)
             )
         self.assertEqual(legacy_counter.read_text(), "12\n")
-        tree = ast.parse((KIT / ".claude/chain/workflow_runtime.py").read_text())
+        tree = ast.parse((KIT / ".aef/checks/workflow_runtime.py").read_text())
         # The runtime must not introduce a stage-pair dispatch table alongside route.
         for node in ast.walk(tree):
             if isinstance(node, ast.Dict):
@@ -1406,7 +1408,7 @@ class NativeWorkflow(unittest.TestCase):
         wrapper = self.f.root / "src/actor.py"
         wrapper.write_bytes((Path(self.tmp.name).resolve() / "adapter.py").read_bytes())
         wrapper.chmod(0o755)
-        env = self.f.root / ".claude/chain/chain.env"
+        env = self.f.root / ".aef/policies/chain.env"
         env.write_text(
             env.read_text().replace(
                 str(Path(self.tmp.name).resolve() / "adapter.py"), "src/actor.py"
@@ -1695,7 +1697,11 @@ def recovery_worker(folder, point):
         if point == "write":
             put(f.root / "src/feature.py", "VALUE = 2\n")
             (f.root / "src/old.py").unlink()
-        result = actor.run(config, command, request, **kw)
+        if (base / "wrapper").is_file():
+            from vendor_neutral import dispatch
+            result = dispatch(config, command, request, **kw)
+        else:
+            result = actor.run(config, command, request, **kw)
         if point in ("waiver", "waiver-ready"):
             packet = json.loads(result["stdout"])
             packet["evidence_summary"] = "REQ-1 check is not applicable."
@@ -1757,11 +1763,18 @@ def events(store, kind):
 
 
 class Recovery(unittest.TestCase):
-    def fixture(self, stage="critic", profile="product", *, checks=None, limit=None, linked=False):
+    def fixture(self, stage="critic", profile="product", *, checks=None, limit=None, linked=False, client_variant=None):
         tmp = tempfile.TemporaryDirectory(prefix="verified-stage-")
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name).resolve()
         f = self.f = Fixture(self.base)
+        if client_variant is not None:
+            from vendor_neutral import client, ENV
+            wrapper = client(self.base / "wrapper", client_variant)
+            env = f.root / ENV
+            put(env, "\n".join(line if not line.startswith("WRAPPER_") else
+                                line.split("=")[0] + '="' + str(wrapper) + '"'
+                                for line in env.read_text().splitlines()) + "\n")
         if checks:
             f.config["profiles"]["product"]["checks"] = [
                 {"requirement_ids": ["REQ-1"], "argv": [sys.executable, "-c", code]}
@@ -1773,7 +1786,7 @@ class Recovery(unittest.TestCase):
                 f.config["profiles"]["product"]["write_roots"] = ["product"]
             f.config["profiles"][profile] = cfg
         if limit:
-            with (f.root / ".claude/chain/chain.env").open("a") as env:
+            with (f.root / ".aef/policies/chain.env").open("a") as env:
                 print(f'CHAIN_MAX_DISPATCH="{limit}"', file=env)
         put(f.root / "src/old.py", "LEGACY = 1")
         git(f.root, "add", "src/old.py")
@@ -2174,7 +2187,7 @@ class Recovery(unittest.TestCase):
                 else:
                     # Generated chain.env contains the temporary store path.
                     for files in (snapshot[1], expected[1]):
-                        files.pop(".claude/chain/chain.env")
+                        files.pop(".aef/policies/chain.env")
                         files.pop("workflow.json")
                     self.assertEqual(snapshot, expected)
 
