@@ -1,8 +1,8 @@
 # Event chain handoff contract
 
-[Русский](../../../.claude/chain/HANDOFF.md) · **English** · [Calibration](CALIBRATION.md) · [Chain environment](chain-env.md)
+[Русский](../../../.aef/policies/HANDOFF.md) · **English** · [Calibration](CALIBRATION.md) · [Chain environment](chain-env.md)
 
-In the minimal event-driven agent chain (AEF, Volume IV §5.2), each stage writes a machine-readable handoff package when it finishes. That package is the readiness event for the next stage. The `Stop` or `SubagentStop` hook invokes `route.py` through the hook command in `.claude/settings.json`. The router selects a route by stage and status. Calibration records the thresholds and reasons for the bindings. The executable values live in `chain.env`.
+The task specifies the mode. Both modes use the same roles and result fields. The wrapper fills in the technical fields using the request and local tools. For protocol 1 use only the native section for delivery. For legacy events use the file locations below. In role instructions `<output_dir>` means the directory assigned to this execution, or the handoff directory of the current task in event mode. A reference to the SDD in a role means the logical contract in the request when using protocol 1.
 
 ## Native aef profile
 
@@ -16,7 +16,7 @@ When the role finishes, the executor revokes write access to `output_dir` for th
 
 This transport supersedes the standalone SDD paths and manual handoff writes in the earlier role instructions. All content, independence, verification, and stop requirements still apply. The controller writes state and verified decisions. Models may never invent them.
 
-## Output locations
+## Output locations for legacy events
 
 `<HANDOFF_DIR>`, `<SPEC_DIR>`, `<REVIEWS_DIR>`, and `<TEST_DIR>` below denote the configured project directories. The working contract uses double-braced project slots.
 
@@ -43,7 +43,7 @@ The stage filenames listed for the chain are `critic`, `producer`, `reviewer`, `
     "<HANDOFF_DIR>/12/logs/bench-<path>.log"
   ],
   "evidence_summary": "verify: N/N passed; bench: <metric> before → after",
-  "evidence_tree": "tree:<hash from .claude/chain/fingerprint.py>",
+  "evidence_tree": "tree:<hash from .aef/checks/fingerprint.py>",
   "target_files": ["<file>", "<file>", "<TEST_DIR>/<file>"],
   "provenance": { "model": "<model-id>", "role": "Producer", "autonomy": "R2" }
 }
@@ -53,7 +53,7 @@ The router prompts set the identifiers in `stage` and `provenance.role` (for exa
 
 The required core consists of `spec`, `status`, `artifact`, `evidence`, and `provenance`. A package missing any core field is **not ready**. The router leaves it pending without launching a stage or triggering a blocking gate. This boundary checks only the package format. Blocking gates apply only at irreversible decision points (Standard 21).
 
-Every stage that runs checks must supply `evidence_tree` (Standard 15). This includes `producer`, `reviewer`, `nfr`, `conformance`, `security`, and `docwriter`. Each stage fingerprints the worktree with `.claude/chain/fingerprint.py` before running any checks and again after its last run. If the fingerprints match, it puts the second one in the package. The router recomputes the fingerprint. A missing field yields `BAD-EVIDENCE-TREE`, a different tree yields `STALE-EVIDENCE`, and a failed fingerprint calculation yields `FINGERPRINT-FAILED`. Matching values establish that the covered state at sampling matches the state at routing. Linking a log to that state also requires stable inputs throughout the check. Each checking stage confirms execution and input stability through its own independent rerun. The router cannot establish either fact. The header of `fingerprint.py` describes coverage and exclusions, including ignored files and submodules.
+Every stage that runs checks must supply `evidence_tree` (Standard 15). This includes `producer`, `reviewer`, `nfr`, `conformance`, `security`, and `docwriter`. Each stage fingerprints the worktree with `.aef/checks/fingerprint.py` before running any checks and again after its last run. If the fingerprints match, it puts the second one in the package. The router recomputes the fingerprint. A missing field yields `BAD-EVIDENCE-TREE`, a different tree yields `STALE-EVIDENCE`, and a failed fingerprint calculation yields `FINGERPRINT-FAILED`. Matching values establish that the covered state at sampling matches the state at routing. Linking a log to that state also requires stable inputs throughout the check. Each checking stage confirms execution and input stability through its own independent rerun. The router cannot establish either fact. The header of `fingerprint.py` describes coverage and exclusions, including ignored files and submodules.
 
 Stage-specific fields have the following rules.
 
@@ -177,4 +177,4 @@ The router enforces the same field types when reading other packages for the tas
 3. The hook invokes `route.py`, followed by the reviewer, specialist gates, knowledge agent, and explainer. On `explained`, the chain stops at the R1 human decision point.
 4. `rejected` sends the task back to the producer, up to `CHAIN_MAX_ITER` rounds.
 
-Stage dispatch defaults to a dry run that prints the command. Enable real dispatch by setting `CHAIN_EXEC=1` in `.claude/settings.json`. Safeguards include `*.routed` and `*.notready` markers, `CHAIN_MAX_ITER`, the **per-task** `CHAIN_MAX_DISPATCH` ceiling, evidence and target-set checks, and stops on `explained`, `paused`, and `escalated`. Each marker records the hash of the processed package’s contents. Renaming the package does not reprocess it. New content under an existing filename is processed.
+Only the optional event adapter uses `CHAIN_EXEC=1`. It defaults to a dry run. Safeguards include `*.routed` and `*.notready` markers, `CHAIN_MAX_ITER`, the **per-task** `CHAIN_MAX_DISPATCH` ceiling, evidence and target-set checks, and stops on `explained`, `paused`, and `escalated`. Each marker records the hash of the processed package’s contents. Renaming the package does not reprocess it. New content under an existing filename is processed.

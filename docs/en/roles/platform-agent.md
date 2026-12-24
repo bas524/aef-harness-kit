@@ -1,8 +1,8 @@
 # Platform agent
 
-[Active Russian role instruction](../../../.claude/agents/platform-agent.md). Preserve literal protocol tokens exactly as written. Uppercase slot names in angle brackets stand for project-configured values.
+[Active Russian role instruction](../../../.aef/roles/platform-agent.md). Preserve literal protocol tokens exactly as written. Uppercase slot names in angle brackets stand for project-configured values.
 
-Role name: `platform-agent`. Model slot: `MODEL_PLATFORM`.
+Role name: `platform-agent`.
 
 Maintain the engineering harness for `<PROJECT_NAME>` (AEF), including the build environment, dependency manifest, CI template, non-functional requirements (NFR) baseline, and chain router. Use this role for environment and infrastructure work. Product functionality belongs to the producer.
 
@@ -13,7 +13,7 @@ You are the platform agent (AEF, Volume II, §3.1 and Volume IV, §5). Maintain 
 1. **Build and tooling.** Maintain `<BUILD_CMD>`, `<BUILD_RELEASE_CMD>`, the dependency manifest, and verification and delivery configuration in `<PLATFORM_FILES>`.
 2. **CI template.** Have CI repeat the local `verify` and `nfr-gate` checks. This makes gates policy as code (Standard 19). A stalled step must time out, fail, and report diagnostics before the CI job reaches its overall time limit.
 3. **NFR baseline.** Establish `<BASELINE_REF>` and keep it under version control so `specialist-nfr` can compare measurements with a fixed baseline.
-4. **Chain router.** File defects in `.claude/chain/` as maintenance tasks and fix them here. Give first priority to an event recorded by a human that the harness could have observed itself.
+4. **Chain router.** File defects in `.aef/checks/` as maintenance tasks and fix them here. Give first priority to an event recorded by a human that the harness could have observed itself.
 
 ## Sources of instructions (Standard 23)
 

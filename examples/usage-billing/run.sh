@@ -35,9 +35,9 @@ done
 gc() { git -c user.email=example@aef -c user.name="$1" "${@:2}"; }
 
 # --- проект ---------------------------------------------------------------------------------------------------
-mkdir -p "$P"/{docs/spec,docs/reviews,handoffs/0031/logs,src,tests,bin} "$P/.claude"
-cp -R "$KIT/.claude/." "$P/.claude/"
-rm -rf "$P/.claude/chain/__pycache__"
+mkdir -p "$P"/{docs/spec,docs/reviews,handoffs/0031/logs,src,tests,bin} "$P/.aef"
+cp -R "$KIT/.aef/." "$P/.aef/"
+rm -rf "$P/.aef/checks/__pycache__"
 # Обёртки моделей — исполняемые файлы в PATH (задача сопровождения M-26); в пробном режиме они не запускаются.
 for w in example-critic example-author example-reviewer example-nfr example-knowledge example-explainer; do
   printf '#!/bin/sh\n:\n' > "$P/bin/$w"; chmod +x "$P/bin/$w"
@@ -109,9 +109,9 @@ EOF
 (cd "$KB" && git add -A && gc "Владелец продукта" commit -qm "ИНТ-9, ФУНКЦИЯ-021, карта компонентов и контракт стыка" \
   && git push -q origin HEAD 2>/dev/null)
 KBC="$(git -C "$KB" rev-parse --short HEAD)"
-python3 "$P/.claude/chain/kb-readonly.py" lock "$KB" >/dev/null
+python3 "$P/.aef/checks/kb-readonly.py" lock "$KB" >/dev/null
 
-cat > "$P/.claude/chain/chain.env" <<EOF
+cat > "$P/.aef/policies/chain.env" <<EOF
 WRAPPER_CRITIC="example-critic"; WRAPPER_PRODUCER="example-author"; WRAPPER_REVIEWER="example-reviewer"
 WRAPPER_NFR="example-nfr"; WRAPPER_CONFORMANCE="example-nfr"; WRAPPER_SECURITY="example-nfr"
 WRAPPER_DOCWRITER="example-knowledge"; WRAPPER_EXPLAINER="example-explainer"
@@ -120,7 +120,7 @@ MODEL_CONFORMANCE="model-n"; MODEL_SECURITY="model-n"; MODEL_DOCWRITER="model-k"
 SPECIALIST_GATES="nfr"
 SPEC_DIR="docs/spec"; HANDOFF_DIR="handoffs"; REVIEWS_DIR="docs/reviews"; OPENSPEC_DIR="openspec"
 TEST_DIR="tests"; REQ_ID_PATTERN="RATING-[0-9]+"
-PLATFORM_FILES=".claude/ handoffs/"
+PLATFORM_FILES=".aef/ handoffs/"
 PRODUCT_KB_PATH="$KB"
 PILOT_UNTIL="—"; PILOT_RECORD="—"
 EOF
@@ -225,10 +225,10 @@ EOF
 H="$P/handoffs/0031"; LOG="$H/chain.log"
 route() {
   local rc=0
-  (cd "$P" && CHAIN_EXEC=0 PATH="$P/bin:$PATH" python3 .claude/chain/route.py) 2>>"$H/router.stderr" || rc=$?
+  (cd "$P" && CHAIN_EXEC=0 PATH="$P/bin:$PATH" python3 .aef/checks/route.py) 2>>"$H/router.stderr" || rc=$?
   if [ "$rc" -ne 0 ]; then echo "маршрутизатор завершился с кодом $rc" >&2; return "$rc"; fi
 }
-fp() { (cd "$P" && python3 .claude/chain/fingerprint.py); }
+fp() { (cd "$P" && python3 .aef/checks/fingerprint.py); }
 # Запись решения человека. В примере решения условные, поэтому каждая помечена simulated=true.
 human() { printf '%s | %s simulated=true\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$LOG"; }
 put() {  # $1 — имя файла в каталоге задачи, стандартный ввод — JSON
@@ -258,7 +258,7 @@ cat > "$P/docs/reviews/0031.critic-1.md" <<'EOF'
 Что я НЕ понял: Q1 — что начислять, если тариф сменился посреди суток (контракт обещает одно начисление);
 Q2 — как округлять сумму, если начислений за сутки несколько.
 EOF
-run_log trace-sdd-1.log python3 .claude/chain/trace.py sdd "$SDD"
+run_log trace-sdd-1.log python3 .aef/checks/trace.py sdd "$SDD"
 put critic.json <<'EOF'
 {"spec":"0031","stage":"critic","status":"criticized","iteration":1,"verdict":"needs-work",
  "sdd_ref":"docs/spec/0031-daily-rating.md","artifact":"docs/reviews/0031.critic-1.md",
@@ -348,14 +348,14 @@ else
   [ "$?" -eq 1 ] || exit 1
 fi
 check_red_log original "$H/logs/criteria-before-code.log"
-python3 "$P/.claude/chain/critic_dispute.py" open 0031 Q2 "Acceptance Criteria, RATING-2: «сумму каждого начисления до копейки вниз»" >/dev/null
+python3 "$P/.aef/checks/critic_dispute.py" open 0031 Q2 "Acceptance Criteria, RATING-2: «сумму каждого начисления до копейки вниз»" >/dev/null
 
 # --- шаг 5. критик, раунд 2 -----------------------------------------------------------------------------------
 cat > "$P/docs/reviews/0031.critic-2.md" <<'EOF'
 Что я понял: при смене тарифа посреди суток — отдельное начисление на каждый интервал.
 Попытка Q2-a1: RATING-2 округляет сумму каждого начисления до копейки вниз — ответ дан. Непонятого нет.
 EOF
-run_log trace-sdd-2.log python3 .claude/chain/trace.py sdd "$SDD"
+run_log trace-sdd-2.log python3 .aef/checks/trace.py sdd "$SDD"
 put critic.json <<'EOF'
 {"spec":"0031","stage":"critic","status":"criticized","iteration":2,"verdict":"clean",
  "sdd_ref":"docs/spec/0031-daily-rating.md","artifact":"docs/reviews/0031.critic-2.md",
@@ -377,7 +377,7 @@ route
 ADR="adr/0016-gb-conversion.md"
 adr_work="$H/adr-work"
 printf '# ADR 0016\n## Целевой набор\n- `%s`\n' "$ADR" > "$H/adr-task.md"
-python3 "$P/.claude/chain/kb-task.py" open "$KB" "$adr_work" "$H/adr-task.md" >/dev/null
+python3 "$P/.aef/checks/kb-task.py" open "$KB" "$adr_work" "$H/adr-task.md" >/dev/null
 mkdir -p "$adr_work/adr"
 cat > "$adr_work/$ADR" <<EOF
 # ADR 0016. Перевод показаний счётчика из ГБ в ГиБ
@@ -406,9 +406,9 @@ cat > "$adr_work/$ADR" <<EOF
 Округляется только сумма начисления. RATING-5 проверяет объём и сумму через функцию расчёта.
 EOF
 (cd "$adr_work" && git add -- "$ADR" && gc "А. Орлова" commit -qm "ADR 0016: перевод ГБ в ГиБ")
-python3 "$P/.claude/chain/kb-task.py" check "$adr_work" > "$H/logs/adr-scope.log"
+python3 "$P/.aef/checks/kb-task.py" check "$adr_work" > "$H/logs/adr-scope.log"
 git -C "$adr_work" push -q origin HEAD
-python3 "$P/.claude/chain/kb-readonly.py" update "$KB" >/dev/null
+python3 "$P/.aef/checks/kb-readonly.py" update "$KB" >/dev/null
 adr_ref="product-kb:$ADR@$(git -C "$adr_work" rev-parse HEAD)#решение"
 python3 - "$P/$SDD" "$adr_ref" "$P/tests/rating_test.py" <<'EOF'
 from pathlib import Path
@@ -461,7 +461,7 @@ cat > "$P/docs/reviews/0031.critic-3.md" <<'EOF'
 Что я понял: счётчик отдаёт GB, перевод в ГиБ без промежуточного округления — решение Owner в Constraints.
 Непонятого нет.
 EOF
-run_log trace-sdd-3.log python3 .claude/chain/trace.py sdd "$SDD"
+run_log trace-sdd-3.log python3 .aef/checks/trace.py sdd "$SDD"
 put critic.json <<'EOF'
 {"spec":"0031","stage":"critic","status":"criticized","iteration":3,"verdict":"clean",
  "sdd_ref":"docs/spec/0031-daily-rating.md","artifact":"docs/reviews/0031.critic-3.md",
@@ -514,7 +514,7 @@ put producer.json <<EOF
 EOF
 route
 run_log review-verify.log python3 tests/rating_test.py
-run_log review-trace.log python3 .claude/chain/trace.py tests "$SDD" tests --id-pattern 'RATING-[0-9]+'
+run_log review-trace.log python3 .aef/checks/trace.py tests "$SDD" tests --id-pattern 'RATING-[0-9]+'
 put reviewer.json <<EOF
 {"spec":"0031","stage":"reviewer","status":"approved","iteration":1,"sdd_ref":"docs/spec/0031-daily-rating.md",
  "artifact":"docs/reviews/0031.review.md","evidence":["handoffs/0031/logs/review-verify.log","handoffs/0031/logs/review-trace.log"],
@@ -559,7 +559,7 @@ cat > "$H/product-delta.md" <<'EOF'
 ## Целевой набор для задачи знания
 - `functions/ФУНКЦИЯ-021.md`
 EOF
-run_log openspec-validate.log python3 .claude/chain/openspec.py validate 0031-daily-rating
+run_log openspec-validate.log python3 .aef/checks/openspec.py validate 0031-daily-rating
 put docwriter.json <<EOF
 {"spec":"0031","stage":"docwriter","status":"documented","iteration":1,"sdd_ref":"docs/spec/0031-daily-rating.md",
  "artifact":"$C/","evidence":["handoffs/0031/logs/openspec-validate.log"],
@@ -582,7 +582,7 @@ route
 
 # --- рубеж человека: приёмка, перенос дельты в спецификацию-факт, коммит реализации ----------------------------
 human "HUMAN-GATE spec=0031 decision=accepted by=А. Орлова checked=RATING-3,RATING-5,Constraints"
-run_log openspec-archive.log python3 .claude/chain/openspec.py archive 0031-daily-rating
+run_log openspec-archive.log python3 .aef/checks/openspec.py archive 0031-daily-rating
 (cd "$P" && git add -A && gc "А. Орлова" commit -qm "0031: реализация и спецификация-факт (принято на рубеже человека)")
 
 # --- шаг 10. задача знания ------------------------------------------------------------------------------------
@@ -591,9 +591,9 @@ cat > "$H/knowledge-task.md" <<'EOF'
 ## Целевой набор
 - `functions/ФУНКЦИЯ-021.md`
 EOF
-python3 "$P/.claude/chain/kb-task.py" open "$KB" "$KT" "$H/knowledge-task.md" > "$H/logs/knowledge-task.log" 2>&1
+python3 "$P/.aef/checks/kb-task.py" open "$KB" "$KT" "$H/knowledge-task.md" > "$H/logs/knowledge-task.log" 2>&1
 printf 'При смене тарифа посреди суток клиент видит в выписке отдельное списание на каждый интервал (RATING-3).\n' >> "$KT/functions/ФУНКЦИЯ-021.md"
-python3 "$P/.claude/chain/kb-task.py" check "$KT" >> "$H/logs/knowledge-task.log" 2>&1
+python3 "$P/.aef/checks/kb-task.py" check "$KT" >> "$H/logs/knowledge-task.log" 2>&1
 
 echo "проект: $P"
 echo "журнал: $LOG"

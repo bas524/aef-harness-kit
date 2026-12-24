@@ -1,6 +1,6 @@
 # adr-write
 
-[Russian source](../../../.claude/skills/adr-write/SKILL.md)
+[Russian source](../../../.aef/skills/adr-write.md)
 
 Keep tool-readable field names and values exactly as shown. The source and this reference use double braces for project slots. Substitute configured values before running examples.
 

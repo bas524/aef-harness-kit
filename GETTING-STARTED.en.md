@@ -14,15 +14,20 @@ Get the pinned controller revision, installed role wrappers, isolation adapter, 
 
 Installation links the project README to its working copy of `START-HERE.md`. Fill it in using the [English template reference](docs/en/forms/START-HERE.md). Point readers to the system boundaries, the purpose of its features, domain terms and states that matter for acceptance. For each affected feature, link to the plan, the code and the acceptance outcome. Ask an engineer new to the project to pick one changed feature and follow it from intent to the code on the main branch, its test and the acceptance decision. If they have to ask the team where to look, add a link at the point where they got stuck.
 
+Both guides install the same Russian role files. See [English references](docs/en/README.md) for translations. Start in `START-HERE.md`. Optionally link to it from your client’s `AGENTS.md` or `CLAUDE.md` without replacing existing content. The protected workflow requires no vendor directory. Bind `WORKFLOW_CONFIG` explicitly in `chain.env`. There is no fallback path.
+
 ### Clean installation
 
-In the new component directory, set `KIT` to the absolute path of the pinned kit. Set `TASKS_DIR`, `REVIEWS_DIR`, `OPENSPEC_DIR`, and `WORKFLOW_CONFIG` to match the project layout. Example values are `tasks`, `reviews`, `openspec`, and `config/workflow.json`. Run the following block for a first installation in an empty directory.
+In the new component directory, set `KIT` to the absolute path of the pinned kit. Set `TASKS_DIR`, `REVIEWS_DIR`, `OPENSPEC_DIR`, and `WORKFLOW_CONFIG` to match the project layout. Example values are `tasks`, `reviews`, `openspec`, and `.aef/project.json`. Run the following block for a first installation in an empty directory.
 
 ```bash
 schema=openspec/schemas/aef
 forms=$schema/templates/support
+: "${WORKFLOW_CONFIG:?Set WORKFLOW_CONFIG first}"
 mkdir -p "$forms" "$TASKS_DIR" "$REVIEWS_DIR" "$OPENSPEC_DIR" "$(dirname "$WORKFLOW_CONFIG")"
-cp -R "$KIT/.claude" .
+mkdir -p .aef/checks
+cp "$KIT"/.aef/checks/*.py .aef/checks/
+cp -R "$KIT/.aef/roles" "$KIT/.aef/skills" "$KIT/.aef/policies" .aef/
 cp "$KIT/PROJECT.md" .
 cp "$KIT/$schema/schema.yaml" "$KIT/$schema/metadata.yaml" "$schema/"
 for file in proposal.md spec.md design.md tasks.md acceptance.md; do
@@ -43,7 +48,7 @@ cp "$KIT/$forms/workflow.json" "$WORKFLOW_CONFIG"
 
 The English reference pages stay in the kit. Make project-specific edits in the working files copied to the component. The installed component has one AEF template directory. OpenSpec reads the five templates directly under `openspec/schemas/aef/templates/`. The additional forms live in `support/`. For example, `intent.md` describes a need shared by several changes, and `sdd.md` supports the earlier file-based workflow.
 
-Fill in the project values in the working files. Use literal assignments in `.claude/chain/chain.env`. Set `WORKFLOW_CONFIG` to the project JSON file you created and `WORKFLOW_STORE` to an absolute path to protected storage outside the worktree. Bind models and wrappers in `chain.env`. Configure the Owner’s authority and the source of decisions in the JSON. If the transport can verify the original chat message, a link to that message is sufficient for the decision. Add the working log directory to `.gitignore`.
+Fill in the project values in the working files. Use literal assignments in `.aef/policies/chain.env`. Set `WORKFLOW_CONFIG` to the project JSON file you created and `WORKFLOW_STORE` to an absolute path to protected storage outside the worktree. Bind models and wrappers in `chain.env`. Configure the Owner’s authority and the source of decisions in the JSON. If the transport can verify the original chat message, a link to that message is sufficient for the decision. Add the working log directory to `.gitignore`.
 
 ### Check model independence
 
@@ -85,7 +90,7 @@ Before acceptance, inspect `model_pair` in the `status` output. With `observed`,
 
 ## 2. Verify the installation and activate the profile
 
-From the component root, run `openspec --version` (this kit revision requires 1.13.1) and `openspec schema validate aef`. Run `python3 .claude/chain/check-placeholders.py` and fill any remaining slots. If the controller still needs to be pinned, the platform owner runs `python3 .claude/chain/aef.py verify --installation --freeze "$CONTROLLER"`, where `CONTROLLER` is a new absolute path outside the worktree. For the following steps, set the same variable to the pinned controller directory.
+From the component root, run `openspec --version` (this kit revision requires 1.13.1) and `openspec schema validate aef`. Run `python3 .aef/checks/check-placeholders.py` and fill any remaining slots. If the controller still needs to be pinned, the platform owner runs `python3 .aef/checks/aef.py verify --installation --freeze "$CONTROLLER"`, where `CONTROLLER` is a new absolute path outside the worktree. For the following steps, set the same variable to the pinned controller directory.
 
 ```bash
 PROJECT_ROOT=$(pwd -P)
@@ -164,27 +169,60 @@ Find `REQ-1` in the capability spec. Its `Источник:` (“Source”) line
 
 ## Upgrade an installed copy
 
-Compare `PROJECT.md`, the bindings, and the change history in `.claude/chain/CALIBRATION.md` with the new revision. Finish or explicitly stop the previous session. Save the harness for rollback and record checksums for the historical archives. Apply the selected changes, check the links, and verify the old checksums. An active change migrated to the new format requires a fresh content critique. If the configuration, executors, or controller changes, verify the installation and activate the profile again. Record the revision and local adaptations in the existing section of `CALIBRATION.md`.
+Compare the installed revision and local changes recorded in `CALIBRATION.md` with `PROJECT.md`. After verification, record the new kit commit and the local changes you retained.
 
-For a component using the older file-based chain, open `GETTING-STARTED.md` in the original kit checkout at the revision used to install the component. The legacy revision predates the public GitHub history.
+### Switching an existing installation
+
+Stop assigning work and close client sessions. Reconcile the queue, running processes and open changes in every worktree. Use the previous pinned `aef` command in each worktree. Pass **every** started change as a positional argument, for example `set -- openspec/changes/01-feature`. Use `set --` for an empty list. This block checks only the tasks you supply. For event mode also check the last packet and confirm that processes have exited.
+
+<!-- upgrade-status -->
+```bash
+(
+  set -eu
+  for change in "$@"; do
+    state=$(aef status "$change")
+    printf '%s' "$state" | python3 -c '
+import json, sys
+s = json.load(sys.stdin)
+sys.exit(0 if s.get("state") == "complete" and s.get("reason") == "archived" else 1)'
+  done
+)
+```
+
+Stop on a nonzero exit code, an incomplete list or an unknown outcome. Finish work on the previous revision and repeat the check. Archive accepted changes first.
+
+Back up the old installation, settings and commands outside the component. Leave the journal in place. In a separate inactive copy, compare installed files with the previous kit. Carry over local values, rationale and customizations. Keep settings for the four on-demand roles in the client. Resolve ambiguous differences with the owner before switching.
 
 ### Stop hooks
 
-Close Claude Code sessions before upgrading. From an ordinary terminal, compare the project settings with the legacy kit template. The block replaces only the unmodified template.
+Point `OLD_KIT` to the trusted previous kit. After the backup, run this block from a regular terminal. It removes both hooks only from an unmodified sample. On failure stop and review differences with the owner. Also inspect `.claude/settings.local.json`. Preserve user preferences and disable `Stop` and `SubagentStop`. The platform owner checks user and organization hooks separately.
 
+<!-- upgrade-hooks -->
 ```bash
-s=.claude/settings.json
-if [ -L .claude ] || [ -L "$s" ] || [ ! -f "$s" ]; then exit 1; fi
-if cmp -s "$s" "$KIT/.claude/chain/legacy-settings.json"; then
-  replacement=$(mktemp .claude/settings.XXXXXX) || exit 1
-  cp "$KIT/.claude/settings.json" "$replacement" && mv -f "$replacement" "$s" || exit 1
-elif ! cmp -s "$s" "$KIT/.claude/settings.json"; then
-  echo "Review project settings before starting Claude Code" >&2
-  exit 1
-fi
+(
+  set -eu
+  s=.claude/settings.json
+  test ! -L .claude && test ! -L "$s" || exit 1
+  test -e "$s" || exit 0
+  legacy="$OLD_KIT/.claude/chain/legacy-settings.json"
+  clean="$OLD_KIT/.claude/settings.json"
+  test -f "$s" && test -f "$legacy" && test -f "$clean" || exit 1
+  cmp -s "$s" "$clean" && exit 0
+  cmp -s "$s" "$legacy" || exit 1
+  replacement=$(mktemp .claude/settings.XXXXXX)
+  trap 'rm -f "$replacement"' EXIT
+  cp "$clean" "$replacement"
+  mv -f "$replacement" "$s"
+)
 ```
 
-For customized settings, keep project preferences and manually remove the Stop and SubagentStop groups from hooks. Also check .claude/settings.local.json. The pinned controller checks both files before use. The platform owner checks user and organization hooks separately. Finish upgrading and verifying the installation before opening a new Claude Code session. To enable the legacy event-driven workflow, copy the `hooks` section from `.claude/chain/legacy-settings.json` into the project’s `.claude/settings.json`.
+Move the previous kit files out of all worktrees, including `.claude/chain/chain.env`. Preserve user files. Disable previous entry points, including CI. The previous `aef doctor` must fail on the missing bindings for the same root. Install the prepared kit and point `CONTROLLER` and project commands to the new pinned version. Confirm `active=false`, complete step 2 and check for `active=true` before resuming assignments. Never reuse previous approvals.
+
+To roll back before starting work, disable the new entry point and move `.aef/` and its bindings outside the component. Confirm the new controller cannot run. Restore the saved installation. Verify and activate the previous protected profile again, or restore only the previous event entry point. Finish any started tasks on their original version.
+
+### Optional Claude adapter
+
+For legacy event mode only, copy `adapters/claude/` to the same location and merge the `hooks` section from `adapters/claude/legacy-settings.json` into the client settings. Leave `WORKFLOW_CONFIG` unbound in this mode. Event-mode wrappers must accept the client’s command-line flags. Check a dry run first, then explicitly set `CHAIN_EXEC=1` in the client environment. Never enable event dispatch alongside a protected profile.
 
 ### Migrate the previous forms
 

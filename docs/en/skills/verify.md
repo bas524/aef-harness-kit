@@ -1,6 +1,6 @@
 # verify
 
-[Russian source](../../../.claude/skills/verify/SKILL.md)
+[Russian source](../../../.aef/skills/verify.md)
 
 Keep tool-readable field names and values exactly as shown. The source and this reference use double braces for project slots. Substitute configured values before running examples.
 
@@ -8,27 +8,27 @@ Build {{PROJECT_NAME}}, run its complete test suite and check build cleanliness.
 
 ## Procedure
 
-0. Save every run to a file. In the handoff packet `evidence` contains log paths (Standard 15).
+0. Replace `<output_dir>` with the output directory from the task before running the commands. Save each run to a separate file. In the handoff packet `evidence` contains log paths (Standard 15).
 
    ```sh
-   mkdir -p {{HANDOFF_DIR}}/<spec>/logs
+   mkdir -p <output_dir>/logs
    ```
 
 1. Build the verification configuration.
 
    ```sh
-   {{BUILD_CMD}} 2>&1 | tee {{HANDOFF_DIR}}/<spec>/logs/build.log
+   {{BUILD_CMD}} 2>&1 | tee <output_dir>/logs/build.log
    ```
 
 2. Run all tests.
 
    ```sh
-   {{TEST_CMD}} 2>&1 | tee {{HANDOFF_DIR}}/<spec>/logs/verify.log
+   {{TEST_CMD}} 2>&1 | tee <output_dir>/logs/verify.log
    ```
 
    To run a single suite, use `{{TEST_FILTER_CMD}} <identifier>`.
 3. Apply the project's warning policy. When warnings are errors, fix their causes and leave the warnings enabled.
-4. If the release configuration differs, run `{{BUILD_RELEASE_CMD}}` and save the output in `logs/build-release.log`. Release flags and disabled debug tracing can reveal issues missed by the verification build.
+4. If the release configuration differs, run `{{BUILD_RELEASE_CMD}}` and save the output in `<output_dir>/logs/build-release.log`. Release flags and disabled debug tracing can reveal issues missed by the verification build.
 
 ## Passing and reporting
 

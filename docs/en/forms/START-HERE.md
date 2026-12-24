@@ -1,10 +1,12 @@
 # START HERE — {{PROJECT_NAME}}
 
+Open `PROJECT.md` for project commands, then choose a role in `.aef/roles/`. Shared procedures are in `.aef/skills/` and the protocol is in `.aef/policies/HANDOFF.md`.
+
 [Russian source](../../../openspec/schemas/aef/templates/support/START-HERE.md)
 
 Keep tool-readable field names and values exactly as shown. The source and this reference use double braces for project slots. Substitute configured values before running examples.
 
-This is the entry point for a new agent session with no previous context. Under Law 1, the agent can use only what has been recorded. See `CLAUDE.md` for architecture and `{{TASKS_DIR}}/PLAN.md` for the plan. This file records the current state. It changes more often than `CLAUDE.md`, and the gardener updates it at every task closure.
+This is the entry point for a new agent session with no previous context. Under Law 1, the agent can use only what has been recorded. See `PROJECT.md` for architecture and `{{TASKS_DIR}}/PLAN.md` for the plan. This file records the current state. It changes more often than `PROJECT.md`, and the gardener updates it at every task closure.
 
 ## Understand the project
 
@@ -28,7 +30,7 @@ One document can answer several questions.
 {{BENCH_CMD}}
 ```
 
-If a command in `CLAUDE.md` differs, use the command here and open a maintenance task for `CLAUDE.md`.
+If a command in `PROJECT.md` differs, use the command here and open a maintenance task for `PROJECT.md`.
 
 ## Current state
 
@@ -37,7 +39,7 @@ If a command in `CLAUDE.md` differs, use the command here and open a maintenance
 
 ## AEF harness
 
-The project uses agents, skills and an event-driven chain in `.claude/`. Model bindings and thresholds have one authoritative description, `.claude/chain/CALIBRATION.md`. The executable form is `chain.env`. The handoff contract is in `.claude/chain/HANDOFF.md`.
+The controller reads model and wrapper bindings from `.aef/policies/chain.env`. See `.aef/policies/CALIBRATION.md` for thresholds and the rationale for model selection. The handoff contract is in `.aef/policies/HANDOFF.md`.
 
 The intent critic hands off to the author, then a reviewer using a different model and clean context, then specialist gates, then the knowledge writer who documents a delta to the current-behavior specification. The human boundary covers `archive`, status and commit.
 
@@ -51,7 +53,7 @@ Under Standards 15, 18 and 20:
 
 ## Event-driven chain
 
-Each stage writes `{{HANDOFF_DIR}}/<spec>/<stage>.json`. The `Stop` or `SubagentStop` hook starts `.claude/chain/route.py`. The default is dry run (`CHAIN_EXEC=0`). The harness writes `chain.log` as evidence. The agent writes the `*.json` packet as a claim. If they disagree, follow the log.
+With the optional Claude adapter, each stage writes `{{HANDOFF_DIR}}/<spec>/<stage>.json`. On `Stop` or `SubagentStop` the client starts `adapters/claude/hook.py`, which calls the router in `.aef/checks/route.py`. The default is dry run (`CHAIN_EXEC=0`). The harness writes `chain.log` as evidence. The agent writes the `*.json` packet as a claim. If they disagree, follow the log.
 
 The router cannot detect a stage that exits without a packet, for example after backgrounding itself, hitting a quota or losing its stream. Look for recent changes in `git status` with no new `*.json` under `{{HANDOFF_DIR}}/<spec>/`.
 

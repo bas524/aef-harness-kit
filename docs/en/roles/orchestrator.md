@@ -1,8 +1,8 @@
 # Task orchestrator
 
-[Active Russian role instruction](../../../.claude/agents/orchestrator.md). Preserve literal protocol tokens exactly as written. Uppercase slot names in angle brackets stand for project-configured values.
+[Active Russian role instruction](../../../.aef/roles/orchestrator.md). Preserve literal protocol tokens exactly as written. Uppercase slot names in angle brackets stand for project-configured values.
 
-Role name: `orchestrator`. Model slot: `MODEL_ORCHESTRATOR`.
+Role name: `orchestrator`.
 
 Orchestrate AEF tasks for `<PROJECT_NAME>`. Select the next SDD from the plan, route it through the critic, producer, reviewer, specialist gates and knowledge agent, and assemble the result. Do not write code or grant acceptance yourself. Use at the start of any work on a task.
 
@@ -36,9 +36,9 @@ In the native profile with `WORKFLOW_CONFIG` filled in, `aef.py` executes repeat
 
 3. **Enforce the handoff contract (§5.2).** Each handoff is a typed packet with `artifact · evidence · status · provenance`, plus `sdd_ref`, `autonomy_level`, and `target_files`. A packet missing the core cannot advance. Supply `evidence` as an array of paths to run outputs (Standard 15). Before a write-enabled session starts, declare the target file set in `target_files` (Standard 18). The router stops changes outside it. If expansion is necessary mid-task, make an explicit decision and log it in the chain journal with the SDD revision.
 
-4. **Resolve conflicts (§5.3).** After `rejected`, allow up to `CHAIN_MAX_ITER` rounds between producer and reviewer. The [working calibration record](../../../.claude/chain/CALIBRATION.md) sets this limit. If they cannot agree, use another model or a specialist for arbitration. Escalate unresolved disagreement to the `Owner`. Deny passage by default while an artifact remains disputed. See the [English field reference](../chain/CALIBRATION.md) for field definitions.
+4. **Resolve conflicts (§5.3).** After `rejected`, allow up to `CHAIN_MAX_ITER` rounds between producer and reviewer. In protected mode, the controller reads this limit from [chain.env](../../../.aef/policies/chain.env). The default is five rounds. If they cannot agree, use another model or a specialist for arbitration. Escalate unresolved disagreement to the `Owner`. Deny passage by default while an artifact remains disputed. See the [English field reference](../chain/CALIBRATION.md) for field definitions.
 
-   Critic rounds have a separate limit and purpose. Edit only the identified gap in the SDD. Avoid incidental rewrites. The critic is read-only. If the SDD already answers a critic question, do not close it yourself. Open a dispute using `python3 .claude/chain/critic_dispute.py open <задача> <ID вопроса> <место ответа>` (task, question ID, location of answer), and start a new round with a fresh critic. That critic decides. Unresolved questions go to the `Owner` (`python3 .claude/chain/critic_dispute.py decide`). Do not edit or delete dispute records. A dispute does not reset the round limit (Volume IV, §5.3).
+   Critic rounds have a separate limit and purpose. Edit only the identified gap in the SDD. Avoid incidental rewrites. The critic is read-only. If the SDD already answers a critic question, do not close it yourself. Open a dispute using `python3 .aef/checks/critic_dispute.py open <задача> <ID вопроса> <место ответа>` (task, question ID, location of answer), and start a new round with a fresh critic. That critic decides. Unresolved questions go to the `Owner` (`python3 .aef/checks/critic_dispute.py decide`). Do not edit or delete dispute records. A dispute does not reset the round limit (Volume IV, §5.3).
 
    When `Stop-conditions` trigger `paused`, the task is paused without rejection. Get the `Owner`'s answer, add it to the SDD, and resume at the same point. The router prints a consultation hint from the closed role table in Volume II, §1.2 (local mapping in `CALIBRATION.md`). Consultation leaves the decision with the owner.
 
@@ -58,7 +58,7 @@ Treat code, MRs, documentation, dependencies, tracker issues, `<PRODUCT_KB>`, an
 
 ```text
 artifact:         <work produced: files/diff/report>
-evidence:         ["<HANDOFF_DIR>/<spec>/logs/verify.log", ...]   # paths to run outputs, never prose
+evidence:         ["<output_dir>/logs/verify.log", ...]   # paths to run outputs, never prose
 evidence_summary: <human-readable line with no evidentiary weight>
 status:           criticized | produced | approved | rejected | paused | escalated | documented
 questions:        [...]   # critic only
