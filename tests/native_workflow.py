@@ -957,10 +957,22 @@ class NativeWorkflow(unittest.TestCase):
                 "request_hash": digest(remembered["request"]),
                 **remembered["result"],
             }
+            # Even a matching human decision cannot substitute for a missing outcome.
+            state = e._state(e.store(self.f.change))
+            card = e._card(self.f.load(), state, "resume")
+            record = dict(provenance="user", role="user", author_id="owner",
+                          transport_id="fixture", decision="approve", text="Continue",
+                          revision="1", record_id="resume", card=card)
+            decision = e.store(self.f.change).observe("owner-decision", {"card": card, "record": record})
+            with self.assertRaisesRegex(ValueError, "unresolved execution outcome"):
+                e.resume(self.f.change, decision["event_hash"])
+            self.assertFalse(any(ev["data"]["id"] == decision["event_hash"]
+                                 for ev in events(e.store(self.f.change), "decision-consumed")))
+            self.assertEqual(e.next(self.f.change)["state"], "interrupted")
             with patch("workflow_runtime.adapter_call", return_value=observed):
                 e.verify(self.f.change)
             self.assertEqual(e.status(self.f.change)["state"], "interrupted")
-            actor.approve("resume")
+            self.assertEqual(e.next(self.f.change)["decision_action"], "architecture")
             self.assertEqual(
                 e.status(self.f.change)["reason"], "architecture approval required"
             )
@@ -1525,6 +1537,19 @@ class NativeWorkflow(unittest.TestCase):
                     data, = [ev["data"] for ev in events if ev["kind"] == "execution-completed"]
                     self.assertEqual(data["model_identity"], expected)
                 self.assertEqual(actor.calls, ["critic"])
+        # VR-4: a known execution is distinct from an observed model name.
+        for obs, expected in (({"status": "observed", "id": "critic"}, "observed"),
+                              ("absent", "declared"), ({"status": "conflict"}, "conflict")):
+            actor, response = self._model_run(obs, lost=True)
+            e, change = actor.e, actor.f.change
+            with (patch.object(e, "doctor", return_value={"active": True}),
+                  patch("workflow_runtime.adapter_call", return_value=response) as observer):
+                e.verify(change)
+                result = e.next(change)
+                self.assertEqual(observer.call_count, 1)
+                self.assertEqual(result.get("decision_action"), None if expected == "conflict" else "architecture")
+                self.assertEqual(e.store(change).latest("execution-completed")["data"]["model_identity"], expected)
+                self.assertEqual(actor.calls, ["critic"])
         actor, _ = self._model_run({"status": "conflict"}, exit_code=9, crash=True)
         self._assert_conflict(actor)
         f = actor.f
@@ -1611,5 +1636,552 @@ class NativeWorkflow(unittest.TestCase):
         self.assertEqual(len(current - before), 2 + sum(p.startswith("openspec/changes/") for p in before))
 
 
+
+
+# SDD 0011. Each worker starts a fresh interpreter. Only the installation,
+# user transport and external execution boundary are synthetic.
+def recovery_worker(folder, point):
+    import workflow_runtime as runtime
+    import workflow_journal as journal
+    import time
+
+    base = Path(folder).resolve()
+    f = Fixture.__new__(Fixture)
+    f.root = base / "component"
+    f.change = f.root / "openspec/changes/01-feature"
+    e = f.engine()
+    s = e.store(f.change)
+    actor = SyntheticExecution(f, e)
+    original_observe = s.observe
+    write = journal.atomic
+
+    def stop(name):
+        if point == name:
+            os._exit(74)
+
+    def observe(kind, data, *args, **kwargs):
+        if kind == "execution-started" and point == "legacy":
+            state = data.pop("state")
+            original_observe(kind, data, *args, **kwargs)
+            original_observe("state", state)
+            os._exit(74)
+        result = original_observe(kind, data, *args, **kwargs)
+        stop(kind)
+        if kind == "execution-completed" and point == "failed":
+            os._exit(74)
+        if kind == "verification" and len(events(s, kind)) == 2:
+            stop("checks-completed")
+        return result
+
+    def publish(path, data):
+        write(path, data)
+        if point == "mid-plan" and (
+            Path(path) == f.change / "acceptance.md" or Path(path).parent == s.path
+        ) and s.pending_publication():
+            stop("mid-plan")
+
+    def execute(config, command, request, **kw):
+        label = request.get("role") or command[-1]
+        with (base / "calls").open("a") as out:
+            print(label, file=out)
+        if not request:
+            if label == "print(2)":
+                stop("check")
+            return actor.run(config, command, request, **kw)
+        if point == "live":
+            put(base / "pending", "1")
+            while not (base / "release").exists():
+                time.sleep(.02)
+        if point == "write":
+            put(f.root / "src/feature.py", "VALUE = 2\n")
+            (f.root / "src/old.py").unlink()
+        result = actor.run(config, command, request, **kw)
+        if point in ("waiver", "waiver-ready"):
+            packet = json.loads(result["stdout"])
+            packet["evidence_summary"] = "REQ-1 check is not applicable."
+            result["stdout"] = json.dumps(packet)
+        if point in ("refused", "paused"):
+            packet = json.loads(result["stdout"])
+            packet["status"] = "rejected" if point == "refused" else "paused"
+            result["stdout"] = json.dumps(packet)
+        if point == "failed":
+            result["exit_code"] = 1
+        put(base / "response", json.dumps(dict(result, execution_id=request["execution_id"],
+                                                request_hash=runtime.digest(request))))
+        stop("observed")
+        return result
+
+    def resolve(config, request, **kw):
+        if point == "unavailable":
+            raise OSError("decision source unavailable")
+        if point == "revoked":
+            e.config["authorities"].clear()
+        assert request["operation"] == "resolve-decision" and request["ref"] == "fixture-message"
+        return json.loads((base / "approval").read_text())
+
+    def read(config, request, **kw):
+        assert request["operation"] == "observe"
+        if point == "unknown" or not (base / "response").exists():
+            return dict(execution_id=request["execution_id"], request_hash=request["request_hash"],
+                        exit_code=None, stdout="", stderr="")
+        reply = json.loads((base / "response").read_text())
+        if point in ("execution_id", "request_hash"):
+            reply[point] = "foreign"
+        if point == "conflict":
+            reply["model_observation"] = {"status": "conflict"}
+        return reply
+
+    with (patch.object(e, "doctor", return_value={"active": point != "inactive"}),
+          patch.object(s, "observe", side_effect=observe),
+          patch("workflow_journal.atomic", side_effect=publish),
+          patch("workflow_runtime.atomic", side_effect=publish),
+          patch("workflow_runtime.run_protected", side_effect=execute),
+          patch("workflow_adapters.adapter_call", side_effect=resolve),
+          patch("workflow_runtime.adapter_call", side_effect=read)):
+        if point == "compete":
+            lock = s.lock
+            def competing_lock():
+                put(base / ("competing-" + str(os.getpid())), "waiting for task lock")
+                return lock()
+            s.lock = competing_lock
+        if point in ("write", "refused", "paused", "waiver-ready"):
+            def crash(*args, **kwargs):
+                os._exit(74)
+            e.receive = crash
+        result = e.next(f.change)
+        print(json.dumps(result))
+
+
+def events(store, kind):
+    return [ev for ev in store.events() if ev["kind"] == kind]
+
+
+class Recovery(unittest.TestCase):
+    def fixture(self, stage="critic", profile="product", *, checks=None, limit=None, linked=False):
+        tmp = tempfile.TemporaryDirectory(prefix="verified-stage-")
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name).resolve()
+        f = self.f = Fixture(self.base)
+        if checks:
+            f.config["profiles"]["product"]["checks"] = [
+                {"requirement_ids": ["REQ-1"], "argv": [sys.executable, "-c", code]}
+                for code in checks]
+        if profile != "product":
+            cfg = copy.deepcopy(f.config["profiles"]["product"])
+            if profile == "research":
+                cfg["research_roots"] = cfg["write_roots"]
+                f.config["profiles"]["product"]["write_roots"] = ["product"]
+            f.config["profiles"][profile] = cfg
+        if limit:
+            with (f.root / ".claude/chain/chain.env").open("a") as env:
+                print(f'CHAIN_MAX_DISPATCH="{limit}"', file=env)
+        put(f.root / "src/old.py", "LEGACY = 1")
+        git(f.root, "add", "src/old.py")
+        git(f.root, "commit", "-qm", "old source")
+        f.save_config()
+        if linked:
+            repo = self.base / "repo"
+            f.root.rename(repo)
+            git(repo, "worktree", "add", "-q", "--detach", str(f.root))
+        self.e = e = f.engine()
+        self.store = e.store(f.change)
+        self.actor = actor = SyntheticExecution(f, e)
+        active = patch.object(e, "doctor", return_value={"active": True})
+        active.start()
+        self.addCleanup(active.stop)
+        e.prepare(f.change, profile, ["src/feature.py", "src/old.py"])
+        with patch("workflow_runtime.run_protected", side_effect=actor.run):
+            for role in ["critic", "producer", "reviewer", "docwriter", "explainer"]:
+                if role == stage:
+                    break
+                e.next(f.change)
+                if role == "critic":
+                    actor.approve("architecture")
+                    put(self.base / "approval", json.dumps(self.store.latest("owner-decision")["data"]["record"]))
+
+    def spawn(self, point):
+        return subprocess.Popen(
+            [sys.executable, "-B", str(Path(__file__).resolve()), "--worker", str(self.base), point],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    def finish(self, proc, code=0):
+        out = proc.communicate(timeout=60)[0]
+        self.assertEqual(proc.returncode, code, out[-1400:])
+        if not code:
+            return json.loads(out.splitlines()[-1])
+
+    def step(self, point="next", code=0):
+        return self.finish(self.spawn(point), code)
+
+    def calls(self):
+        path = self.base / "calls"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def test_single_role_result(self):
+        from itertools import product
+        cases = ("self", "two", "duplicate", "text", "fenced", "missing", "mixed", "valid")
+        for case, recovery in product(cases, (False, True)):
+            with self.subTest(case=case, recovery=recovery):
+                self.fixture()
+                observed = {}
+                def send(*args, **kw):
+                    res = self.actor.run(*args, **kw)
+                    packet = json.loads(res["stdout"])
+                    packet["evidence_summary"] = "**Plain**\n\n- details"
+                    if case == "self":
+                        duplicate = Path(kw["output_dir"]) / "different.log"
+                        packet["evidence"] = [str(duplicate)]
+                        duplicate.write_text(json.dumps(packet, indent=2))
+                    if case == "mixed":
+                        packet["evidence"].append(str(Path(kw["output_dir"]) / "missing"))
+                    if case == "missing":
+                        del packet["status"]
+                    raw = json.dumps(packet)
+                    res["stdout"] = {"two": raw + raw, "duplicate": '{"stage":"critic",' + raw[1:],
+                                     "text": "ok " + raw, "fenced": "~~~" + raw + "~~~"}.get(case, raw)
+                    if recovery:
+                        req = args[2]
+                        observed.update(res, execution_id=req["execution_id"],
+                                        request_hash=importlib.import_module("change_contract").digest(req))
+                        raise subprocess.TimeoutExpired("role", 1)
+                    return res
+                with patch("workflow_runtime.run_protected", side_effect=send):
+                    result = self.e.next(self.f.change)
+                    if recovery:
+                        self.assertEqual(result["state"], "interrupted")
+                        with patch("workflow_runtime.adapter_call", return_value=observed):
+                            result = self.e.next(self.f.change)
+                self.assertEqual(self.actor.calls, ["critic"])
+                self.assertEqual(result.get("decision_action") == "architecture", case == "valid")
+                if case != "valid":
+                    self.assertEqual(result["state"], "blocked")
+
+    def test_authoritative_checks(self):
+        self.fixture("reviewer")
+        self.assertTrue(all(not v["required"] for v in self.f.config["profiles"]["product"]["gates"].values()))
+        self.assertEqual(self.step()["next_action"], "docwriter")
+        self.assertEqual(self.calls(), ['print("checked")', "reviewer"])
+        # A disabled specialist cannot waive a registered command. Simulate
+        # unavailable output and output for another snapshot at the check boundary.
+        for mode in ("missing", "stale"):
+            self.fixture("reviewer")
+            if mode == "stale":
+                with patch("workflow_runtime.run_protected", side_effect=self.actor.run):
+                    self.e.verify(self.f.change)
+                self.assertTrue(self.e.check_results(self.f.load(), self.e._state(self.store))["passed"])
+                put(self.f.root / "src/feature.py", "new revision")
+            # Interrupt the automatic refresh only. The stored evidence is genuine.
+            with patch.object(self.e, "verify", return_value=None) as refresh:
+                result = self.e.next(self.f.change)
+            refresh.assert_called_once_with(self.f.change, missing_only=True)
+            self.assertEqual(result["state"], "blocked")
+            self.assertIn("another revision" if mode == "stale" else "evidence missing", result["reason"])
+            self.assertEqual(len(events(self.store, "execution-started")), 2)
+        # A real positive receipt cannot authorize another revision. Deliver
+        # exactly the same observed packet before and after restoring the file.
+        self.fixture("reviewer")
+        self.step("waiver-ready", 74)
+        event = self.store.latest("execution-completed")
+        receipt = {"event_hash": event["hash"], "blobs": event["blobs"]}
+        packet = json.loads(self.store.blob(event["blobs"]["stdout"]))
+        self.assertEqual(packet["status"], "approved")
+        self.assertIn("not applicable", packet["evidence_summary"])
+        source = self.f.root / "src/old.py"
+        saved = source.read_bytes()
+        before = self.store.events()
+        source.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "another revision"):
+            self.e.receive(self.f.change, packet, receipt)
+        self.assertEqual(self.store.events(), before)
+        source.write_bytes(saved)
+        accepted = self.e.receive(self.f.change, packet, receipt)
+        self.assertEqual(accepted["next_action"], "docwriter")
+        self.assertEqual(self.calls(), ['print("checked")', "reviewer"])
+        self.fixture("reviewer", checks=["raise SystemExit(1)"])
+        worker = self.spawn("waiver")
+        output = worker.communicate(timeout=60)[0]
+        self.assertNotEqual(worker.returncode, 0)
+        self.assertIn("failed checks", output)
+        rejected = self.store.latest("execution-completed")
+        reply = json.loads(self.store.blob(rejected["blobs"]["stdout"]))
+        self.assertEqual(reply["status"], "approved")
+        self.assertEqual(reply["evidence_summary"], packet["evidence_summary"])
+        self.assertEqual(self.e.status(self.f.change)["state"], "blocked")
+        self.assertFalse(self.e.check_results(self.f.load(), self.e._state(self.store))["passed"])
+        self.assertNotIn("docwriter", self.calls())
+        self.fixture("reviewer")
+        self.step("execution-completed", 74)
+        original = self.store.latest("verification")["data"]
+        self.store.observe("verification", dict(original, exit_code=1))
+        self.assertEqual(self.step()["state"], "blocked")
+        self.assertEqual(len(events(self.store, "package-consumed")), 2)
+
+    def test_process_recovery(self):
+        import time
+        self.fixture()
+        self.step("execution-started", 74)
+        result = self.step("unknown")
+        self.assertEqual((result["state"], result["role_launches"]), ("interrupted", 1))
+        self.assertFalse(self.calls())
+        self.fixture()
+        worker = self.spawn("live")
+        try:
+            for _ in range(300):
+                if (self.base / "pending").exists():
+                    break
+                time.sleep(.02)
+            self.assertTrue((self.base / "pending").exists())
+            self.assertEqual(self.step()["state"], "running")
+        finally:
+            put(self.base / "release", "1")
+            self.finish(worker)
+        for point in ("observed", "execution-completed", "package-consumed"):
+            self.fixture()
+            self.step(point, 74)
+            if point == "observed":
+                self.assertEqual(self.step("unknown")["state"], "interrupted")
+            result = self.step()
+            self.assertEqual(result["decision_action"], "architecture")
+            self.assertEqual(self.calls(), ["critic"])
+            self.assertEqual(result["role_launches"], 1)
+            for kind in ("package-consumed", "execution-completed"):
+                self.assertEqual(len(events(self.store, kind)), 1)
+            self.assertEqual((self.store.path / "chain.log").read_text().count("CRITIC-ROUND"), 1)
+        self.fixture()
+        self.step("observed", 74)
+        next(self.store.path.rglob("own-check.log")).unlink()
+        self.assertEqual(self.step()["state"], "blocked")
+
+    def test_recovery_check_interruption(self):
+        for point, repeat, inactive in (("check", True, False), ("checks-completed", False, False),
+                                         ("check", False, True)):
+            self.fixture("reviewer", checks=["print(1)", "print(2)"])
+            self.step(point, 74)
+            result = self.step("inactive" if inactive else "next")
+            self.assertEqual(self.calls().count("print(1)"), 1)
+            self.assertEqual(self.calls().count("print(2)"), 1 + repeat)
+            self.assertEqual(self.calls().count("reviewer"), int(not inactive))
+            self.assertEqual(len(events(self.store, "verification")), 1 if inactive else 2)
+            self.assertEqual(result["state"], "blocked" if inactive else "ready")
+
+    def test_recovery_publication(self):
+        for point, foreign in (
+            ("explanation-published", False), ("explanation-published", True),
+            ("mid-plan", False), ("mid-plan", True),
+        ):
+            self.fixture("explainer")
+            self.step(point, 74)
+            path = self.f.change / "acceptance.md"
+            pending = self.store.pending_publication()
+            plan = pending["data"]["plan"]
+            targets = {name: path if name == "acceptance.md" else self.store.path / name
+                       for name in plan}
+            original = self.store.blob(plan["acceptance.md"][1])
+            applied = set()
+            for name, (_, after) in plan.items():
+                target = targets[name]
+                applied.add(target.exists() and target.read_bytes() == self.store.blob(after))
+            self.assertEqual(applied, {True, False} if point == "mid-plan" else {True})
+            if foreign:
+                path.write_text("independent edit")
+                def contents():
+                    return {name: file.read_bytes() if file.exists() else None
+                            for name, file in targets.items()}
+                before = contents()
+                completed = events(self.store, "publication-completed")
+                stopped = self.step()
+                self.assertEqual(stopped["state"], "blocked")
+                self.assertIn("acceptance.md", stopped["reason"])
+                self.assertEqual(contents(), before)
+                self.assertEqual(events(self.store, "publication-completed"), completed)
+                self.assertEqual(self.store.pending_publication(), pending)
+                self.assertEqual(path.read_text(), "independent edit")
+                self.assertEqual(self.calls(), ["explainer"])
+                continue
+            self.assertEqual(self.step()["decision_action"], "accept")
+            self.assertEqual(path.read_bytes(), original)
+            self.assertEqual(len(events(self.store, "explanation-published")), 1)
+            with self.assertRaises(ValueError):
+                self.e.archive(self.f.change)
+            self.actor.approve("accept")
+            for _ in range(2):
+                self.assertEqual(self.e.archive(self.f.change)["state"], "complete")
+
+    def test_concurrent_recovery(self):
+        import time
+        self.fixture("producer")
+        self.step("execution-completed", 74)
+        with self.store.lock():
+            workers = [self.spawn("compete") for _ in range(2)]
+            for _ in range(500):
+                if len(list(self.base.glob("competing-*"))) == 2:
+                    break
+                time.sleep(.02)
+            both_waiting = len(list(self.base.glob("competing-*"))) == 2
+        results = [self.finish(w) for w in workers]
+        self.assertTrue(both_waiting)
+        for state in results:
+            self.assertEqual(state["next_action"], "reviewer")
+        rec = self.store.latest("execution-completed")
+        state = self.e.status(self.f.change)
+        before = self.store.events()
+        self.e.receive(self.f.change, json.loads(self.store.blob(rec["blobs"]["stdout"])),
+                       {"event_hash": rec["hash"], "blobs": rec["blobs"]})
+        self.assertEqual(self.e.status(self.f.change), state)
+        self.assertEqual(self.store.events(), before)
+        self.assertEqual(len(events(self.store, "package-consumed")), 2)
+        self.assertEqual(self.calls(), ["producer"])
+
+    def test_recovery_boundaries(self):
+        self._recovery_integrity()
+        self.fixture()
+        self.step("legacy", 74)
+        legacy = self.step()
+        self.assertEqual(legacy["state"], "interrupted")
+        self.assertIn("insufficient", legacy["reason"])
+        self.assertFalse(events(self.store, "package-consumed"))
+        self.assertFalse(self.calls())
+        self.fixture("producer")
+        self.step("execution-completed", 74)
+        declaration = self.store.path / "orchestrator.json"
+        changed = json.loads(declaration.read_text())
+        changed["admission"]["target_files"] = ["src/old.py"]
+        declaration.write_text(json.dumps(changed))
+        stopped = self.step()
+        self.assertEqual(stopped["state"], "blocked")
+        self.assertIn("inputs changed", stopped["reason"])
+        visible = self.e.status(self.f.change)
+        self.assertEqual(visible["reason"], stopped["reason"])
+        self.assertNotIn("decision_card", visible)
+        self.assertEqual(self.step()["reason"], stopped["reason"])
+        self.assertEqual(len(events(self.store, "recovery-stopped")), 1)
+        self.assertEqual(len(events(self.store, "package-consumed")), 1)
+        self.fixture("producer")
+        self.step("observed", 74)
+        for mode, state in (("inactive", "blocked"), ("unavailable", "blocked"), ("revoked", "blocked"),
+                            ("request_hash", "interrupted"), ("execution_id", "interrupted")):
+            stopped = self.step(mode)
+            self.assertEqual(stopped["state"], state)
+            reason = {"inactive": "installation", "unavailable": "decision source",
+                      "revoked": "not authorized"}.get(mode, "another execution")
+            self.assertIn(reason, stopped["reason"])
+            with patch.object(self.e, "doctor", return_value={"active": mode != "inactive"}):
+                shown = self.e.status(self.f.change)
+            self.assertEqual((shown["state"], shown["reason"]), (state, stopped["reason"]))
+            self.assertEqual(shown["next_action"], "verify" if state == "interrupted" else None)
+            self.assertEqual(len(events(self.store, "package-consumed")), 1)
+        conflict = self.step("conflict")
+        self.assertEqual(conflict["state"], "blocked")
+        self.assertIn("conflict", conflict["reason"])
+        with self.assertRaisesRegex(ValueError, "not waiting"):
+            self.e.resume(self.f.change, "stale")
+        self.assertIn("conflict", self.e.status(self.f.change)["reason"])
+        self.assertEqual(self.calls(), ["producer"])
+        self.fixture("producer")
+        self.step("execution-completed", 74)
+        put(self.f.root / "src/feature.py", "foreign")
+        self.assertBlocked("source changed")
+        self.assertEqual(len(events(self.store, "package-consumed")), 1)
+        self.fixture("reviewer")
+        self.step("refused", 74)
+        result = self.step()
+        self.assertEqual(result["next_action"], "producer")
+        self.assertIn("rejected_receipt", result["repeat_reason"])
+        self.fixture("producer")
+        self.step("paused", 74)
+        self.assertEqual(self.step()["decision_action"], "resume")
+        self.fixture("producer")
+        self.step("failed", 74)
+        failed = self.step()
+        self.assertEqual((failed["state"], failed["reason"]), ("interrupted", "execution-failed"))
+        self.assertEqual(len(events(self.store, "package-consumed")), 1)
+        self.fixture("producer", limit=2)
+        self.step("execution-completed", 74)
+        self.assertEqual(self.step()["next_action"], "reviewer")
+        self.assertEqual(self.step()["reason"], "dispatch ceiling")
+        self.assertEqual(self.calls(), ["producer"])
+
+    def assertBlocked(self, reason):
+        stopped = self.step()
+        self.assertEqual(stopped["state"], "blocked")
+        self.assertIn(reason, stopped["reason"])
+
+    def _recovery_integrity(self):
+        self.fixture()
+        self.step("execution-completed", 74)
+        artifact = next(self.store.path.rglob("own-check.log"))
+        saved = artifact.read_bytes()
+        artifact.write_text("different")
+        self.assertBlocked("evidence changed")
+        artifact.write_bytes(saved)
+        self.f.design.write_text(self.f.design.read_text().replace("Один обработчик", "Другой обработчик"))
+        self.assertBlocked("contract")
+        git(self.f.root, "restore", "openspec/changes/01-feature/design.md")
+        obs = self.store.latest("execution-completed")
+        self.store.observe("execution-completed", dict(obs["data"], exit_code=1))
+        self.assertBlocked("conflict")
+        with self.assertRaisesRegex(ValueError, "not waiting"):
+            self.e.resume(self.f.change, "stale")
+        self.assertFalse(events(self.store, "package-consumed"))
+        path = self.store.path / "events.jsonl"
+        path.write_bytes(path.read_bytes() + b"{}\n")
+        before = path.read_bytes()
+        failed = self.spawn("next")
+        self.assertIn("journal integrity", failed.communicate(timeout=30)[0])
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertEqual(before, path.read_bytes())
+
+    def test_recovery_worktree(self):
+        self.fixture("producer", linked=True)
+        self.step("write", 74)
+        rec = self.store.latest("execution-completed")
+        root = self.f.root
+        other = self.base / "other"
+        git(root, "worktree", "add", "-q", "--detach", str(other))
+        self.assertFalse(type(self.e)(other).store(self.f.change).events())
+        repo = self.base / "repo"
+        git(repo, "worktree", "remove", "--force", str(root))
+        git(repo, "worktree", "add", "-q", "--detach", str(root))
+        self.assertEqual(self.step()["state"], "blocked")
+        raw = self.store.blob(rec["blobs"]["after/src/feature.py"])
+        (root / "src/feature.py").write_bytes(raw)
+        self.assertEqual(rec["data"]["deleted"], ["src/old.py"])
+        (root / "src/old.py").unlink()
+        self.assertEqual(self.step()["next_action"], "reviewer")
+        self.assertEqual(self.calls(), ["producer"])
+
+    def test_recovery_budget(self):
+        for profile in ("product", "harness", "research"):
+            for interrupted in (True, False):
+                self.fixture(profile=profile)
+                for role in ("critic", "producer", "reviewer", "docwriter", "explainer"):
+                    if interrupted:
+                        self.step("execution-completed", 74)
+                    result = self.step()
+                    if role == "critic":
+                        self.assertEqual(result["decision_action"], "architecture")
+                        self.actor.approve("architecture")
+                        put(self.base / "approval", json.dumps(self.store.latest("owner-decision")["data"]["record"]))
+                self.assertEqual(result["decision_action"], "accept")
+                self.assertEqual(self.calls(), ["critic", "producer", 'print("checked")',
+                                                "reviewer", "docwriter", "explainer"])
+                self.assertEqual(result["role_launches"], 5)
+                self.assertEqual(len(events(self.store, "package-consumed")), 5)
+                snapshot = (git(self.f.root, "status", "--porcelain"), self.e.source_entries(),
+                            (self.f.change / "acceptance.md").read_bytes())
+                if interrupted:
+                    expected = snapshot
+                else:
+                    # Generated chain.env contains the temporary store path.
+                    for files in (snapshot[1], expected[1]):
+                        files.pop(".claude/chain/chain.env")
+                        files.pop("workflow.json")
+                    self.assertEqual(snapshot, expected)
+
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--worker"]:
+        recovery_worker(*sys.argv[2:])
+        sys.exit(0)
     unittest.main()

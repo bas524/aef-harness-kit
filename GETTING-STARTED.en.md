@@ -120,6 +120,30 @@ When the workflow is waiting for a decision, read the card. After the Owner resp
 
 For acceptance, read the `acceptance.md` produced near the end of the workflow and the results of `aef verify "$CHANGE"`. Once the Owner decides, run `record-decision` and `resume` again using that card. Now `aef archive "$CHANGE"` moves the requirements into `openspec/specs/<capability>/spec.md` and the original change bundle into `openspec/changes/archive/`. The harness collects the operational records and evidence. Retrieve them with `aef audit "$CHANGE"`.
 
+### After a process interruption
+
+Run `aef status "$CHANGE"`. In the `interrupted` state run `aef next "$CHANGE"`. The controller checks the outcome by `execution_id`, finishes pending writes and stops before the next step. For an interrupted role, `verify` only retrieves the outcome. Even `resume` cannot authorize a retry if the outcome is unknown. Before dispatching the reviewer, the controller may rerun an isolated check with no recorded outcome. It reuses completed checks.
+
+If the worktree was lost, recreate it at the original path in the same repository. Restore the base revision and local edits. The journal contains the producer’s changed files if the controller saved the outcome. Otherwise you need a backup. The controller only verifies the restored files.
+
+From the component root, set `WORKFLOW_STORE`, `CHANGE` and the producer’s `EXECUTION_ID` in the environment. Add the pinned controller directory to `PYTHONPATH`. This example reads the record without modifying files.
+
+```python
+import os
+from pathlib import Path
+from workflow_journal import Store
+
+store = Store(Path.cwd(), os.environ["WORKFLOW_STORE"], Path(os.environ["CHANGE"]).name)
+event, = (ev for ev in store.events()
+          if ev["kind"] == "execution-completed"
+          and ev["data"]["execution_id"] == os.environ["EXECUTION_ID"])
+files = {name[6:]: store.blob(key) for name, key in event["blobs"].items()
+         if name.startswith("after/")}
+print(sorted(files), event["data"]["deleted"])
+```
+
+Check the paths against the authorized targets. Restore the contents from `files` with the original permissions and apply the removals in `deleted`. Stop and investigate any mismatch with the recorded revision.
+
 ## Try the workflow with a storage charge
 
 An accountant needs the total storage charge for the day. A customer stored 3 GiB for one hour at 20 cents per GiB-hour, so the charge should be 60 cents. The result line reads `REQ-1: 3 × 20 = 60 cents`. Run the commands below from the **kit root**. You need Git and Python 3.10 or later. The example script creates the `run` directory.

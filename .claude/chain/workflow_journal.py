@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import uuid
 import threading
+import tempfile
 
 from admission import _json
 from change_contract import digest, safe_file
@@ -222,6 +223,69 @@ class Store:
             ref = {"path": str(target), "manifest_hash": digest(encoded(manifest))}
             atomic(self.path / "export-refs" / (head + ".json"), encoded(ref))
             return ref
+
+
+    @contextmanager
+    def route_workspace(self):
+        """Evaluate the existing router on a private copy of its flat files."""
+        with tempfile.TemporaryDirectory(dir=self.path.parent, prefix=".route-") as tmp:
+            draft = Path(tmp)
+            for p in self.path.iterdir():
+                if p.is_symlink():
+                    raise ValueError("symlink in protected routing state")
+                if p.is_file() and p.name not in (".lock", "events.jsonl") and not p.name.endswith(".tmp"):
+                    shutil.copyfile(p, draft / p.name)
+            yield draft
+
+    def publication_plan(self, draft, explanation):
+        """Only controlled router files and, optionally, one public explanation."""
+        plan = {}
+        for p in sorted(draft.iterdir()):
+            if not p.is_file() or p.is_symlink():
+                raise ValueError("unexpected route output")
+            content = p.read_bytes()
+            if p.name == "chain.log" or p.name.endswith(".prompt.md"):
+                content = content.replace(os.fsencode(draft), os.fsencode(self.path))
+            path = self.path / p.name
+            old = digest(path.read_bytes()) if path.exists() else None
+            if old != digest(content):
+                plan[p.name] = [old, self.save_blob(content)]
+        if explanation is not None:
+            path, content = explanation
+            old = digest(path.read_bytes()) if path.exists() else None
+            plan["acceptance.md"] = [old, self.save_blob(content)]
+        return plan
+
+    def pending_publication(self):
+        for event in reversed(self.events()):
+            if event["kind"] == "publication-completed":
+                return None
+            if event["kind"] == "package-consumed":
+                return event if "plan" in event["data"] else None
+
+    def publish(self, event, change):
+        """Finish a committed transition, including recovery between file writes."""
+        files = []
+        for name, (before, after) in event["data"]["plan"].items():
+            public = name == "acceptance.md"
+            base = change if public else self.path
+            path = safe_file(base / name, base, missing=True)
+            current = digest(path.read_bytes()) if path.exists() else None
+            if current not in (before, after):
+                raise ValueError("publication target changed: " + name)
+            if current != after:
+                files.append((path, self.blob(after)))
+        for path, content in files:
+            atomic(path, content)
+        publication = event["hash"]
+        if "acceptance.md" in event["data"]["plan"]:
+            last = self.latest("explanation-published")
+            if not last or last["data"].get("publication") != publication:
+                self.observe("explanation-published", {
+                    "execution_id": event["data"]["execution_id"], "publication": publication,
+                }, {"explanation": self.blob(event["data"]["plan"]["acceptance.md"][1])})
+        self.observe("publication-completed", {"publication": publication})
+
 
     def pending_transaction(self):
         return (self.path / "transaction.json").exists()
