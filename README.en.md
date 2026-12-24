@@ -33,6 +33,32 @@ The script creates a sample project, opens a fresh clone, and runs the test link
 
 For a guided terminal tour, run `python3 examples/usage-billing/demo.py --lang en`. Press Enter to continue or enter a file number to inspect it.
 
+## 🧭 Harness layout
+
+Here are the key files in a component after installation and acceptance of the first change. Start with [START-HERE.md](docs/en/forms/START-HERE.md). The team uses it to link each feature to its description, code, tests and acceptance decisions.
+
+```text
+component/
+├── START-HERE.md       Project map for engineers and agents
+├── PROJECT.md          Architecture, build and test commands
+├── .aef/               Component harness
+│   ├── checks/         The aef.py controller, router and checks
+│   ├── policies/       Handoff rules and settings in chain.env
+│   ├── roles/          Duties of the critic, producer and other roles
+│   ├── skills/         Shared procedures such as writing an ADR
+│   └── project.json    Execution profiles, write scopes and checks
+├── AGENTS.md           Instructions for AI clients (optional)
+├── CLAUDE.md           Instructions for Claude Code (optional)
+└── openspec/           Requirements and change history
+    ├── schemas/aef/    Schema and document templates
+    ├── changes/        Active changes and the archive
+    └── specs/          Accepted specification with links to tests
+```
+
+In the [installation example](GETTING-STARTED.en.md), the controller reads its settings from `.aef/project.json`. Your team chooses the path and sets `WORKFLOW_CONFIG` in [`chain.env`](docs/en/chain/chain-env.md) to that path. In the same file, the team specifies a model and a wrapper for each of the eight roles the controller runs.
+
+If your AI client reads `AGENTS.md` or `CLAUDE.md`, add a link to `START-HERE.md` in that file to avoid duplicating the project instructions.
+
 ### Installed protection boundary
 
 The installer binds the OS enforcement adapter and model wrappers to the kit's protocol. The adapter accepts protocol-1 JSON with `operation=run`, the command, role input, `root`, exact `write_files`, `output_dir`, `protected_paths`, `read_denied_paths`, `read_exception_files` and `network=false`. It starts a child process under these restrictions and returns the observed `exit_code`, `stdout` and `stderr`. The working directory is root and the runner receives JSON on stdin. Permit writes only to the output directory and named files. Block other writes, network access and access to secrets. Deny reads from audit and decision-source directories. Allow the role's own output directory and the exact executables in `read_exception_files`. The installer also blocks access to its environment's secret stores. Restrictions apply to child processes. Check commands receive `output_dir` as `AEF_OUTPUT_DIR`. Builds must write temporary results there.
