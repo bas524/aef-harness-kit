@@ -19,7 +19,7 @@ Under `partial` admission, implement only the requirements in `allowed` from the
 The source of intent is `<SPEC_DIR>/<NN>-*.md`. Before writing code:
 
 1. Read the entire SDD, including `Acceptance Criteria`, `Persistence / wire implications`, `Dependencies`, `Stop-conditions`, `Entity inventory`, and especially `Test plan`.
-2. Turn every scenario into an executable criterion, a test with the `<TEST_ID_FORMAT>` identifier in its `Test:` line. These criteria define exactly the scope of completion.
+2. For each scenario, use the test with the `<TEST_ID_FORMAT>` identifier in its `Test:` line. Preserve the agreed check. You can add tests within `target_files`.
 3. Record the inherited constraints of an established product, given by `<INHERITED_CONSTRAINTS>`. They apply by default. Any departure requires an ADR.
 4. Check the `Entity inventory` (Standard 5). Every entity introduced into the code, including a public type, method, property name, format field, or test suite name, must be listed. An unlisted entity is drift and **blocks the MR**. If an entity is needed, the orchestrator updates the inventory via the SDD. Do not update it yourself.
 
@@ -32,6 +32,8 @@ Do not choose the reading you consider most likely, implement both readings “j
 ## Target files (Standard 18)
 
 Declare `target_files` before starting work. The router checks the working tree against the set and stops the chain if a change falls outside it. If you need another file, the scope has been misunderstood. Write `paused`. Do not silently expand the set.
+
+Keep the agreed test, its inputs, expected result and command outside `target_files`. If implementation requires changing the check itself, pause (`paused`) and identify where the test conflicts with the requirement. Never adjust the test to match the code.
 
 ## Project invariants
 
@@ -86,7 +88,7 @@ On `partial` admission work only on `allowed` from the admission record. Pass on
 
 0. Declare `target_files` before modifying anything (Standard 18). The router checks the working tree against the list and stops the chain for out-of-scope changes.
 1. Read `Acceptance Criteria`, `Persistence / wire implications`, `Dependencies`, `Stop-conditions`, `Entity inventory`, `Open questions` and `Test plan`. Check `{{TASKS_DIR}}/PLAN.md` for completion of every dependency. Stop and tell the orchestrator if any are open.
-2. Turn each admitted scenario into a separate test in `{{TEST_DIR}}` using the ID in its `Test:` line (`{{TEST_ID_FORMAT}}`). These scenarios define the complete scope of “done.”
+2. Each admitted scenario needs a separate test in `{{TEST_DIR}}` using the ID in its `Test:` line (`{{TEST_ID_FORMAT}}`). These scenarios define the complete scope of “done.”
 3. List the inherited constraints (`{{INHERITED_CONSTRAINTS}}`) the change must preserve. Use `adr-write` for any deviation.
 4. Implement the minimum behavior required. Apply `{{PAIRED_CHANGES}}` and the invariants for `{{RECURRING_DEFECTS}}`. For `{{HOT_PATHS}}` prepare for `nfr-gate` and add a benchmark if one is missing.
 5. Run `verify` (build and all tests), followed by `nfr-gate` if a hot path changed.
