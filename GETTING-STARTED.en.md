@@ -167,7 +167,19 @@ python3 -B tests/feature.py
 cat openspec/changes/archive/01-feature/acceptance.md
 ```
 
-Find `REQ-1` in the capability spec. Its `Источник:` (“Source”) line points to the original INT revision and the `цель` (“goal”) fragment. Follow `Test: tests/feature.py::test_result` to the executable test. The test calls `daily_charge` from `src/feature.py`. It gets 0 and fails with the original implementation, then gets 60 after the fix. Before acceptance, the controller calls `daily_charge(3, 20)` directly and checks the amount against the requirement. Even if the component test only checks for a positive result, a charge of 59 cents keeps the change open. The example uses local Git, the actual test, the router, and the archiver. Its test harness simulates the installation, role executors, and Owner responses. The product profile qualifies for real work through installation verification in step 2.
+Find `REQ-1` in the capability spec. Its `Источник:` (“Source”) line points to the original INT revision and the `цель` (“goal”) fragment. Follow `Test: tests/feature.py::test_result` to the executable test. The test calls `daily_charge` from `src/feature.py`. It gets 0 and fails with the original implementation, then gets 60 after the fix.
+
+The example uses local Git, the actual test, the router, and the archiver. Its test harness simulates the installation, role executors, and Owner responses. The product profile qualifies for real work through installation verification in step 2.
+
+### Protect the agreed acceptance criterion
+
+`REQ-1` requires a charge of exactly 60 cents. A test that checks only for a positive amount accepts both 59 and 61 cents. During criteria review, pick a counterexample like these and check that the test would reject it.
+
+In the [example](examples/usage-billing/native.py), the `product` profile allows writes only under `src` (`write_roots`). The producer can edit just `src/feature.py`, equivalent to passing `--target-file src/feature.py` on the command line. The agreed test in `tests/feature.py` stays read-only.
+
+The profile's `checks` also include a separate check for `REQ-1`. The controller calls `daily_charge(3, 20)` directly. If the charge differs from 60 cents, the change stays open even if the component test passes. There is no need to duplicate an existing test if it already checks the exact amount and the producer cannot change it.
+
+If the test is wrong, correct it separately and have it independently reviewed. Then rerun the affected checks. If the criterion itself changes, first agree on the new criterion with the requirement owner.
 
 ## Upgrade an installed copy
 

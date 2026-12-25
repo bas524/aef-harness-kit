@@ -99,7 +99,9 @@ ID: REQ-1
     put(source, "def daily_charge(volume, rate):\n    return 0\n")
     put(f.root / "tests/feature.py", TEST)
     command = [sys.executable, "-B", "tests/feature.py"]
-    f.config["profiles"]["product"]["checks"] = [
+    profile = f.config["profiles"]["product"]
+    profile["write_roots"] = ["src"]
+    profile["checks"] = [
         {"requirement_ids": ["REQ-1"], "argv": command},
         {"requirement_ids": ["REQ-1"], "argv": [sys.executable, "-IB", "-c", CHECK_CHARGE]},
     ]
