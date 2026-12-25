@@ -1,5 +1,7 @@
 # 🧰 AEF Harness Kit
 
+[Книга «Agentic Engineering Framework» на Литрес](https://www.litres.ru/book/aleksandr-bychuk-34313214/agentic-engineering-framework-75188784/)
+
 **Русский** · [English](README.en.md)
 
 Оснастка для разработки с ИИ-агентами по *Agentic Engineering Framework* (AEF).
@@ -95,6 +97,7 @@ bash tests/native_example.sh
 | Что хотите сделать | Куда перейти |
 |---|---|
 | Настроить проект | [Параметры проекта](PROJECT.md) |
+| Подключить нового агента | [Как подключить агента-дизайнера](docs/add-agent.md) |
 | Выбрать роль или найти шаблон | [Инструкции на русском и английском](docs/en/README.md) |
 | Подключить адаптер изоляции | [Контракт адаптеров](docs/reference.md#граница-установленной-защиты) |
 | Разобраться, почему задача остановилась | [Как читать журнал](docs/reference.md#как-читать-журнал) |
