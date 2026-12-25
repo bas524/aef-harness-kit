@@ -10,7 +10,7 @@ Choose the `product` profile for a product change. The project team records the 
 
 Name the change’s Owner in `proposal.md`. In the JSON file, bind the Owner’s authority and set the profile’s allowed write directories (`write_roots`). On the first call to `aef next`, pass each permitted target file with `--target-file`. Give a reason for each specialist gate that does not apply. If you use a product knowledge repository, check the component entry in `components.yaml` with `trace.py map <component>`. [Project settings in English](PROJECT.en.md)
 
-Get the pinned controller revision, installed role wrappers, isolation adapter, append-only log access, and a way to read the Owner’s original decision from the platform owner. Every run with write access requires an isolated worktree that mechanically restricts writes to the target files. If the harness has yet to be installed, set up these bindings first. Each profile has its own permissions and checks. The producer and reviewer use different models. The reviewer starts with a clean context and runs the checks independently. [Installed protection boundary and adapter contracts](README.en.md#installed-protection-boundary)
+Get the pinned controller revision, installed role wrappers, isolation adapter, append-only log access, and a way to read the Owner’s original decision from the platform owner. Every run with write access requires an isolated worktree that mechanically restricts writes to the target files. If the harness has yet to be installed, set up these bindings first. Each profile has its own permissions and checks. The producer and reviewer use different models. The reviewer starts with a clean context and runs the checks independently. [Installed protection boundary and adapter contracts](docs/en/reference.md#installed-protection-boundary)
 
 Installation links the project README to its working copy of `START-HERE.md`. Fill it in using the [English template reference](docs/en/forms/START-HERE.md). Point readers to the system boundaries, the purpose of its features, domain terms and states that matter for acceptance. For each affected feature, link to the plan, the code and the acceptance outcome. Ask an engineer new to the project to pick one changed feature and follow it from intent to the code on the main branch, its test and the acceptance decision. If they have to ask the team where to look, add a link at the point where they got stuck.
 
@@ -108,6 +108,8 @@ aef activate --profile product --source "$SOURCE"
 aef doctor --profile product
 ```
 
+Verify and activate each profile (`product`, `harness`, `research`) separately. Repeat both steps for the affected profile whenever the configuration, wrappers, models or controller code change.
+
 For regular use, meet items 1–6 and 9 of Standard 16 and items 7–8 where applicable. A pilot with an incomplete harness requires a decision specifying its scope and expiry, a reviewed evaluation plan, corporate model access, write isolation, and append-only auditing. The admission conditions apply at every start and resume. See “Условия допуска к пилоту” (pilot admission conditions) in Appendix E of the AEF book, `appendices/adoption-path.md#условия-допуска-к-пилоту`.
 
 ## 3. Take a task through to the capability spec
@@ -192,6 +194,14 @@ sys.exit(0 if s.get("state") == "complete" and s.get("reason") == "archived" els
 Stop on a nonzero exit code, an incomplete list or an unknown outcome. Finish work on the previous revision and repeat the check. Archive accepted changes first.
 
 Back up the old installation, settings and commands outside the component. Leave the journal in place. In a separate inactive copy, compare installed files with the previous kit. Carry over local values, rationale and customizations. Keep settings for the four on-demand roles in the client. Resolve ambiguous differences with the owner before switching.
+
+Record the paths and SHA-256 checksums of the archived files. Check the archive against this list before activation. Preserve historical SDDs and the journal.
+
+When migrating a task that has yet to start, create one OpenSpec change with metadata from `metadata.yaml`.
+
+- Keep the full business requirement in the INT without a duplicate BR.
+- Record a `document@commit#fragment` source for each SDD requirement and fill in the common Standard 7 metadata.
+- Link the delta to its task via `task_ref`. Run the critic again. Old `critic.input.json` records cannot establish admission. See [limited admission](docs/en/chain/HANDOFF.md#limited-admission).
 
 ### Stop hooks
 

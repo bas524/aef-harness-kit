@@ -4,6 +4,8 @@
 
 Use the reference from the revision installed in your project. It identifies the role responsible for each stage, explains why a run stopped and describes what each check establishes. For a first installation, see [Getting started](../../GETTING-STARTED.en.md).
 
+[Change contents](#change-contents) · [Controller commands](#controller-commands) · [Installed protection boundary](#installed-protection-boundary) · [Project bindings](#project-bindings) · [Model checks](#model-checks) · [Tools and templates](#tools-and-templates) · [Glossary](#glossary)
+
 ## Who does the work
 
 Agent instructions define roles, skills describe procedures, and OpenSpec templates define document formats. The project team supplies product settings, check commands and model bindings. The owner decides whether to accept the result. Verify each role’s project bindings before its first run. See the [handoff contract](chain/HANDOFF.md).
@@ -104,3 +106,154 @@ Open the task’s `chain.log`. The table covers common events. The explanations 
 | `RESUME` / `HUMAN-DECISION` / `HUMAN-GATE` | These entries record a person’s decision to resume, resolve a stop or pass a human gate. The harness records observable events itself. |
 | `DRAFTED` | The draft is ready for a person. Execution waits for the decision. |
 | `ROUTER-ERROR` | The router hit an internal error. Check the phase and exception type in the entry. |
+
+## Change contents
+
+The `aef` profile keeps the INT in `proposal.md`, architecture in `design.md`, criteria in `specs/<capability>/spec.md` and the plan in `tasks.md`. The workflow creates no separate copy of the SDD. The independent explanation produces `acceptance.md` late in the workflow. A shared INT remains a separate document. Each proposal references the INT by Git revision and fragment. Preserve historical SDDs and archives.
+
+Set `WORKFLOW_CONFIG` to a single project JSON file and `WORKFLOW_STORE` to protected storage outside the worktree. Models and wrappers stay in `chain.env`. The native profile accepts only literal assignments in this file, without shell commands. See `openspec/schemas/aef/templates/support/workflow.json` for the closed configuration and `openspec/schemas/aef` for the schema and templates. OpenSpec CLI 1.13.1 is the verified version. Its ready status confirms that artifacts exist. AEF checks admission separately.
+
+## Controller commands
+
+Run the pinned copy of `aef.py` with `--root <worktree>` and one of these subcommands.
+
+| Command | Result |
+|---|---|
+| `status <change>` | Shows the state, reason for stopping and pending decision card. |
+| `next <change> --target-file <file>` | Sets the initial scope and runs one permitted stage. Later invocations reuse the scope. Repeating the command while execution or a human decision is pending does not launch another model. |
+| `record-decision <change> --source <reference>` | Verifies the original human record. An agent’s paraphrase or submitted JSON cannot replace it. |
+| `resume <change> --decision <ID>` | Resumes work using the verified decision. |
+| `verify <change>` | Runs mechanical checks. If reviewed code changes, sends the task back for independent review. |
+| `archive <change>` | Moves the accepted change into the capability specification. |
+| `audit <change>` | Exports the original inputs and evidence with a manifest. |
+| `doctor` | Reports missing installation prerequisites. |
+
+The `verify <change>`, `archive`, `audit` and `doctor` commands do not call a model. The separate installation check, `verify --installation --profile`, may call models.
+
+### Recovery after an interruption
+
+After a process interruption, run `status`, then `next`. In the `interrupted` state the controller checks the outcome by `execution_id`. With valid authorization and unchanged inputs it finishes the confirmed transition and returns the next state without restarting the role. Use `verify` to retrieve the outcome without advancing. Never retry an execution whose outcome is unknown. If a human decision is pending, use `record-decision` and `resume` as before. After `PARTIAL-COMPLETE`, correct the contract and obtain full admission.
+
+## Installed protection boundary
+
+### Process execution
+
+The installer binds the OS enforcement adapter and model wrappers to the kit's protocol. The adapter accepts protocol-1 JSON with `operation=run`, the command, role input, `root`, exact `write_files`, `output_dir`, `protected_paths`, `read_denied_paths`, `read_exception_files` and `network=false`. It starts a child process under these restrictions and returns the observed `exit_code`, `stdout` and `stderr`. The working directory is root and the runner receives JSON on stdin. Permit writes only to the output directory and named files. Block other writes, network access and access to secrets. Deny reads from audit and decision-source directories. Allow the role's own output directory and the exact executables in `read_exception_files`. The installer also blocks access to its environment's secret stores. Restrictions apply to child processes. Check commands receive `output_dir` as `AEF_OUTPUT_DIR`. Builds must write temporary results there.
+
+### Recovering an outcome without a retry
+
+The observer records execution outcomes outside the role's write scope. `observe` takes `execution_id` and `request_hash` and returns both with the original `exit_code`, `stdout` and `stderr`, without rerunning the command. An unknown outcome has `exit_code=null`. The request hash is SHA-256 over the role request's JSON with sorted keys, UTF-8 without ASCII escaping and compact separators (comma and colon, no spaces). Installation verifies exact recovery.
+
+### Source of owner decisions
+
+The decision-source adapter supports `resolve-decision` and, when the exception policy is nonempty, `resolve-debt`. A protected local journal can use `workflow_adapters.py --journal-source`. Its reference takes the form `/absolute/journal.jsonl#record-id@sha256-of-original-line`. A trusted user-input channel writes the journal. Neither the agent nor its descendants may write it. A decision record contains `record_id`, `transport_id`, `author_id`, `role=user`, `provenance=user`, the exact `text`, explicit `decision=approve` and the `card` from the current state. A message containing the card alone cannot authorize the action. The adapter checks identity against `authorities`. A debt record has `kind=debt`, `owner_id`, `status=open` and the original `text`.
+
+### Verifying isolation
+
+Installation must demonstrate that forbidden writes, reads of a test secret and network access fail, including from a child process. It also checks that a control environment variable is absent. An adapter's claim or a comparison after execution is insufficient. Synthetic kit tests do not set verified or active in the installed project.
+
+## Project bindings
+
+`profiles` contains product, harness and research. Set a disabled profile to `{"enabled": false}`. An enabled profile defines `prepare` and `build` commands, `checks` with `requirement_ids` and `argv`, `write_roots`, `research_roots`, and `gates` for NFR, conformance and security. An empty prepare or build requires `no_build_reason`. A disabled gate requires `reason`. The reviewer is always enabled. Research writes only in disjoint research directories. The harness profile modifies a candidate harness under a separately frozen controller. See `workflow_adapters.validate_config` for types and errors.
+
+Required top-level keys are `schema_version=1`, `sandbox`, `decision_source`, `authorities`, `profiles`, `model_identity` and `exceptions`. Adapters specify `protocol=1`, `argv` and `executable_sha256`. The decision source also declares `transport_id` and `roots`. Authorities map `owner_id` to `author_id`, `transport_id` and allowed `actions`. The default exceptions policy is empty. Unknown keys, types or versions block startup. Keep secrets out of wrapper and adapter arguments recorded in the audit.
+
+### What belongs in the MR
+
+Include the task, code, criteria, delta and final explanation in the MR. Stage packets, raw logs, admission and decision records stay in the protected journal. Preserve links to the durable audit at acceptance instead of copying these records into new documents.
+
+`role_launches` counts role starts. Provider calls and tokens are unknown unless the runner reports a measurement.
+
+### Exceptions
+
+If policy allows a particular risk, `record-decision <change> --exception-action archive` displays an exception card. Repeating with `--source <reference>` checks the original human decision, conditions and open debt. The technical result remains negative. Independent review, full admission and eventual acceptance still apply. For merge and release the command admits only the exact action. The delivery system carries it out.
+
+## Model checks
+
+During installation verification and before execution, the controller compares models using the [binding table](../../GETTING-STARTED.en.md#check-model-independence). This applies to the protected `product`, `harness` and `research` profiles. The legacy event chain compares only names.
+
+In `model_identity`, set the boolean `different_families` and the `bindings` table. Each key is an exact `MODEL_<role>` name without leading or trailing whitespace. Give it an `id` and a `family`, both matching `[a-z0-9][a-z0-9._-]*`. Aliases of a model share both values. The installer is responsible for accurate mappings and gives the adapter access to the same source.
+
+The `producer` model must differ from those assigned to `critic`, `reviewer`, `docwriter`, `explainer` and any enabled `nfr`, `conformance` and `security` gates. With `different_families=true`, the producer and reviewer must also use different families across all profiles in the installation.
+
+### Observations
+
+The role returns the assigned name in `provenance.model`. The trusted adapter can include `model_observation` outside `stdout` in its `run` or `observe` response.
+
+- `{"status":"observed","id":"b-1"}` confirms one assigned model for all calls contributing to the result, including retries. At least one such call is required.
+- `{"status":"declared"}` or an omitted field means only the assignment is known. This applies when some calls lack data or administrative calls cannot be distinguished. Silent substitution can go undetected.
+- `{"status":"conflict"}` is required if the model changed, differs from the assignment or a reported identifier cannot be mapped to the assignment. Even partial evidence is sufficient to reject that result. The controller also treats malformed observations as conflicts.
+
+Before acceptance, `status` shows the names, IDs, families and evidence levels for the latest approved pair in `model_pair`. An overall `observed` requires both models to be confirmed. Work may proceed with `declared`. Older entries without a level establish only the assignment.
+
+### Upgrades and conflicts
+
+When upgrading between sessions, add the section to `WORKFLOW_CONFIG`. Without it, the journal and `doctor` guidance remain available. After changing bindings or the flag, verify the installation again and activate the profile. Retry approval cannot clear a conflict. Resolve the cause. If bindings or the contract changed, call `next` with target files. Critique and architecture approval restart within the remaining budget. If there is no reason to change inputs, stop the task.
+
+## Tools and templates
+
+The project team supplies the domain, stack, commands and model assignments. Fill the `{{…}}` placeholders using [PROJECT.md](../../PROJECT.en.md) (class K1). Keep role, procedure and file names unchanged when translating instructions. The harness uses them as identifiers.
+
+| Location | Purpose |
+|---|---|
+| `.aef/roles/` and `.aef/skills/` | Instructions for 12 roles and three shared procedures, `verify`, `milestone-status` and `adr-write` |
+| `.aef/policies/` | `chain.env` sets model names, wrappers and paths. `CALIBRATION.md` explains the settings and thresholds. `HANDOFF.md` defines the stage packet. |
+| `adapters/claude/` | Optional adapter for legacy events. Protected runs use the shared controller. |
+| `openspec/schemas/aef/` | Schema, metadata and change templates. Installation and supporting forms are in `templates/support/`. |
+| `examples/usage-billing/` | `native.py` runs the training charge. `run.sh` reproduces the Appendix I example (SDD 0031) with the actual router, tests and validators. It simulates role packets and decisions. |
+
+### Programs in `.aef/checks/`
+
+| File | Purpose |
+|---|---|
+| `aef.py`, `route.py` | Protected controller and routing based on transition conditions |
+| `openspec.py` | Validate capability specifications and apply deltas while retaining requirement IDs |
+| `trace.py` | Check sources, component maps, upward and downward links, `Test:` pointers and orphan tests |
+| `fingerprint.py` | Bind evidence to a worktree revision |
+| `critic_dispute.py` | Open a dispute about a critic’s question, record an owner decision or list attempts |
+| `check-placeholders.py` | Detect unfilled installation slots |
+| `kb-readonly.py` | Update and check the knowledge clone, prevent writes |
+| `kb-task.py` | Create a separate checkout for a knowledge task and check the permitted changes |
+| `intent-flags.py` | Record one drift flag per line of `trace.py intent` output, writing only to the task directory |
+
+## Glossary
+
+The kit and book use the following terms. See also Appendix D.
+
+| Russian | English |
+|---|---|
+| оснастка | harness |
+| шлюз | gate |
+| маршрутизатор | router |
+| навык | skill |
+| агент-автор / агент-рецензент | producer / reviewer |
+| агент знания | Knowledge |
+| садовник | Knowledge Gardener |
+| пакет передачи | handoff |
+| свидетельство | evidence |
+| целевой набор | Target files |
+| спецификация-факт | capability spec |
+| задача сопровождения | maintenance task |
+| прокси моделей | gateway |
+| запрет по умолчанию | default-deny |
+| рабочая копия | worktree |
+| слияние | merge |
+| пробный режим | dry-run |
+| доработка | feature |
+| возможность (раздел спецификаций-фактов, `<capability>` в путях) | capability |
+| описание задним числом | backfill |
+| опорный документ | reference document |
+| безголовый процесс, безголовая сессия | headless |
+| критерий «сделано» | contract of done |
+| сначала спецификация | spec-first |
+| разбор требования | requirement breakdown |
+| составное намерение | composite intent |
+| продукт с историей | brownfield |
+| компромисс | trade-off |
+| сдерживание входного потока | back-pressure |
+| соответствие (агент-специалист) | conformance |
+| заголовок агента | frontmatter |
+| контрольная точка | checkpoint |
+| замер производительности | benchmark |
+| срочное исправление | hotfix |
+| агент-специалист по НФТ, НФТ-шлюз (в книге — «агент производительности», Том IV, гл. 5) | specialist-nfr, nfr-gate |
