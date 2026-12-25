@@ -123,6 +123,8 @@ aef next "$CHANGE" --profile product --target-file "$TARGET"
 aef status "$CHANGE"
 ```
 
+When the reason is `PAUSED`, `status` shows the agent’s question in the `question` field alongside the decision card. If the agent supplied no question, the field contains `null`. In either case, the owner must approve resuming work.
+
 When the workflow is waiting for a decision, read the card. After the Owner responds, run `aef record-decision "$CHANGE" --source "$SOURCE"` with the reference to the original record of this particular decision. Pass the returned `decision_id` to `aef resume "$CHANGE" --decision "$DECISION_ID"`. In the `ready` state, advance one step at a time with `aef next "$CHANGE"`. The independent reviewer receives the revision under review and runs the checks. If `verify` detects a change to the reviewed code, the harness sends the task back for review.
 
 For acceptance, read the `acceptance.md` produced near the end of the workflow and the results of `aef verify "$CHANGE"`. Once the Owner decides, run `record-decision` and `resume` again using that card. Now `aef archive "$CHANGE"` moves the requirements into `openspec/specs/<capability>/spec.md` and the original change bundle into `openspec/changes/archive/`. The harness collects the operational records and evidence. Retrieve them with `aef audit "$CHANGE"`.

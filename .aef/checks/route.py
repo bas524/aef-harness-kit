@@ -1492,6 +1492,7 @@ def route(ctx):
         say("это НЕ ошибка: сделанное корректно, работа возобновляема с этой точки.")
         consult_hint(ctx, "PAUSED")
         mark_routed(ctx)
+        return "PAUSED"
     elif status == "documented":
         # Vol IV §10.6: the product delta is a claim the stage must make explicitly — a path or null.
         pd = data.get("product_delta", False)  # has("product_delta") is part of the rule
