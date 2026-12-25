@@ -355,8 +355,9 @@ class Runtime:
             {p: digest(safe_file(self.root / p, self.root).read_bytes()) for p in paths}
         )
 
-    def _state(self, store):
-        events = store.events()
+    def _state(self, store, *, events=None):
+        if events is None:
+            events = store.events()
         event = next(
             (
                 e
@@ -401,10 +402,19 @@ class Runtime:
         store.observe("state", state)
         return dict(state)
 
+    @staticmethod
+    def _pause_view(state, package):
+        """Only the response carries the question from the verified role result."""
+        if state["state"] != "waiting" or state.get("reason") != "PAUSED":
+            return state
+        question = package.get("question")
+        return dict(state, question=question if isinstance(question, str) and question.strip() else None)
+
     def status(self, change, *, retry_recovery=False):
         s = self.store(change)
         with s.lock():
-            state = self._state(s)
+            history = s.events()
+            state = self._state(s, events=history)
             if not self.doctor(state["profile"])["active"]:
                 return dict(
                     state,
@@ -420,7 +430,6 @@ class Runtime:
                     next_action="archive",
                 )
             if not retry_recovery:
-                history = s.events()
                 if history and history[-1]["kind"] == "recovery-stopped":
                     stop = history[-1]["data"]
                     interrupted = stop.get("interrupted", False)
@@ -464,7 +473,7 @@ class Runtime:
                 completed = next(
                     (
                         e
-                        for e in reversed(s.events())
+                        for e in reversed(history)
                         if e["kind"] == "execution-completed"
                         and e["data"]["execution_id"] == state["execution_id"]
                     ),
@@ -500,6 +509,15 @@ class Runtime:
                 "decision_action"
             ):
                 state["decision_card"] = self._card(c, state, state["decision_action"])
+                if state["state"] == "waiting" and state["reason"] == "PAUSED":
+                    # last_receipt was verified by receive and committed with this transition.
+                    receipt = next((e for e in reversed(history)
+                                    if e["hash"] == state["last_receipt"]), None)
+                    if (not receipt or receipt["kind"] != "execution-completed"
+                            or receipt["data"]["execution_id"] != state["execution_id"]):
+                        raise ValueError("missing or mismatched pause receipt")
+                    package = admission._json(s.blob(receipt["blobs"]["stdout"]).decode())
+                    state = self._pause_view(state, package)
             if state.get("reviewed_code"):
                 pair = self._model_pair(s, state)
                 if pair:
@@ -640,6 +658,7 @@ class Runtime:
                 raise ValueError("no fresh pending human decision")
             state.pop("decision_card", None)
             state.pop("model_pair", None)
+            state.pop("question", None)
             action = state["decision_action"]
             if action == "accept":
                 self.require_full_result(c, state)
@@ -907,8 +926,9 @@ class Runtime:
             if pending["data"]["receipt"] != event["hash"]:
                 raise ValueError("foreign publication")
             store.publish(pending, c.path)
-            return state
-        return self.receive(change, package, {"event_hash": event["hash"], "blobs": event["blobs"]})
+        else:
+            state = self.receive(change, package, {"event_hash": event["hash"], "blobs": event["blobs"]})
+        return self._pause_view(state, package)
 
     def _validate_observation(self, store, event, package, c, state):
         data = event["data"]
@@ -992,19 +1012,26 @@ class Runtime:
             else ""
         )
         try:
-            route.route(ctx)
+            outcome = route.route(ctx)
         except route.StopChain:
-            pass
+            outcome = None
         new_log = (draft / "chain.log").read_text()[len(before_log):].replace(str(draft), str(s.path))
         if ctx.plan and "prompt" in ctx.plan:
             ctx.plan["prompt"] = str(s.path / Path(ctx.plan["prompt"]).name)
-        events = {kind for kind, _ in route.journal_events(new_log)}
+        events = set() if outcome == "PAUSED" else {kind for kind, _ in route.journal_events(new_log)}
         state.update(
             last_receipt=receipt["event_hash"],
             pending_plan=ctx.plan,
             next_action=None,
         )
-        if ctx.plan:
+        if outcome == "PAUSED":
+            state.update(
+                state="waiting",
+                reason=outcome,
+                decision_action="resume",
+                pending_plan={"stage": package["stage"], "iteration": state["iteration"]},
+            )
+        elif ctx.plan:
             state.update(
                 state="ready",
                 stage=ctx.plan["stage"],
@@ -1049,7 +1076,6 @@ class Runtime:
                 next_action="revise-contract",
             )
         elif events & {
-            "PAUSED",
             "ESCALATED",
             "CRITIC",
             "CRITIC-LIMIT",
@@ -1061,11 +1087,6 @@ class Runtime:
                 reason=new_log.strip().splitlines()[-1],
                 decision_action="resume",
             )
-            if "PAUSED" in events:
-                state["pending_plan"] = {
-                    "stage": package["stage"],
-                    "iteration": state["iteration"],
-                }
         else:
             state.update(
                 state="blocked",
@@ -1414,7 +1435,7 @@ class Runtime:
                     raise ValueError(error)
                 return saved
             try:
-                return self.receive(change, package, receipt)
+                return self._pause_view(self.receive(change, package, receipt), package)
             except (ValueError, OSError, KeyError) as exc:
                 if s.pending_publication():
                     raise

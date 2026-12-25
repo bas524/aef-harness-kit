@@ -1642,6 +1642,9 @@ class NativeWorkflow(unittest.TestCase):
 
 # SDD 0011. Each worker starts a fresh interpreter. Only the installation,
 # user transport and external execution boundary are synthetic.
+PAUSE_QUESTION = "Как округлять сумму?\nДо копеек или до рублей?\n"
+
+
 def recovery_worker(folder, point):
     import workflow_runtime as runtime
     import workflow_journal as journal
@@ -1706,9 +1709,15 @@ def recovery_worker(folder, point):
             packet = json.loads(result["stdout"])
             packet["evidence_summary"] = "REQ-1 check is not applicable."
             result["stdout"] = json.dumps(packet)
-        if point in ("refused", "paused"):
+        if point in ("refused", "paused", "pause-again", "pause-blank", "pause-missing"):
             packet = json.loads(result["stdout"])
             packet["status"] = "rejected" if point == "refused" else "paused"
+            if point == "paused":
+                packet["question"] = PAUSE_QUESTION
+            elif point == "pause-again":
+                packet["question"] = "Какой тариф применять?"
+            elif point == "pause-blank":
+                packet["question"] = " \t\n"
             result["stdout"] = json.dumps(packet)
         if point == "failed":
             result["exit_code"] = 1
@@ -2044,6 +2053,68 @@ class Recovery(unittest.TestCase):
         self.assertEqual(self.store.events(), before)
         self.assertEqual(len(events(self.store, "package-consumed")), 2)
         self.assertEqual(self.calls(), ["producer"])
+
+    def test_pause_question_after_restart(self):
+        self.fixture("producer")
+        self.step("paused", 74)  # durable execution-completed, no receive yet
+        recovered = self.step()
+        self.assertEqual(recovered["reason"], "PAUSED")
+        self.assertEqual(recovered["question"], PAUSE_QUESTION)
+        current = self.e.status(self.f.change)
+        self.assertEqual((current["state"], current["reason"], current["decision_action"]),
+                         ("waiting", "PAUSED", "resume"))
+        self.assertEqual(current["question"], PAUSE_QUESTION)
+        card = current["decision_card"]
+        self.assertEqual(set(card), {"owner_id", "action", "scope", "subject_hash"})
+        self.assertEqual(self.step(), current)
+        self.assertEqual(self.calls(), ["producer"])
+        self.assertEqual(len(events(self.store, "package-consumed")), 2)
+        self.assertNotIn("question", self.step("inactive"))
+        self.assertNotIn("question", self.actor.approve("resume"))
+        self.assertNotIn("question", self.e.status(self.f.change))
+        self.step("pause-again")
+        again = self.e.status(self.f.change)
+        self.assertEqual(again["question"], "Какой тариф применять?")
+        self.assertNotEqual(again["decision_card"]["subject_hash"], card["subject_hash"])
+        self.assertEqual(self.calls(), ["producer", "producer"])
+
+    def test_pause_question_is_only_a_view(self):
+        self.fixture("producer")
+        self.step("paused", 74)
+        self.step("package-consumed", 74)  # crash again before publication
+        self.assertNotIn("question", self.e.status(self.f.change))
+        self.step()
+        current = self.e.status(self.f.change)
+        self.assertEqual(current["question"], PAUSE_QUESTION)
+        receipt = self.store.latest("execution-completed")
+        self.assertEqual(current["last_receipt"], receipt["hash"])
+        self.assertEqual(json.loads(self.store.blob(receipt["blobs"]["stdout"]))["question"],
+                         current["question"])
+        # A later observation must never replace the result that caused this pause.
+        self.store.observe("execution-completed", dict(receipt["data"], execution_id="other"),
+                           {"stdout": b'{"status":"paused","question":"Other?"}'})
+        self.assertEqual(self.step(), current)
+        resumed = self.actor.approve("resume")
+        for key in ("iteration", "role_launches"):
+            self.assertEqual(resumed[key], current[key])
+        for event in self.store.events():
+            data = event["data"]
+            saved = data if event["kind"] == "state" else data.get("state")
+            if isinstance(saved, dict):
+                self.assertNotIn("question", saved, event["kind"])
+        self.assertEqual(self.calls(), ["producer"])
+
+    def test_pause_without_question(self):
+        for point in ("pause-missing", "pause-blank"):
+            with self.subTest(point=point):
+                self.fixture("producer")
+                self.step(point)
+                current = self.e.status(self.f.change)
+                self.assertEqual(current["reason"], "PAUSED")
+                self.assertIsNone(current["question"])
+                self.assertEqual(current["decision_card"]["action"], "resume")
+                self.assertEqual(self.step(), current)
+                self.assertEqual(self.calls(), ["producer"])
 
     def test_recovery_boundaries(self):
         self._recovery_integrity()
