@@ -1,5 +1,7 @@
 # 🧰 AEF Harness Kit
 
+[Agentic Engineering Framework on Litres (in Russian)](https://www.litres.ru/book/aleksandr-bychuk-34313214/agentic-engineering-framework-75188784/)
+
 [Русский](README.md) · **English**
 
 A harness for developing software with AI agents using the *Agentic Engineering Framework* (AEF).
@@ -95,6 +97,7 @@ The producer and reviewer must use different models. Aliases of a model count as
 | What do you want to do? | Start here |
 |---|---|
 | Configure a project | [Project settings](PROJECT.en.md) |
+| Connect a new agent | [Connect a UI design agent](docs/en/add-agent.md) |
 | Choose a role or find a template | [Instructions in English and Russian](docs/en/README.md) |
 | Connect an isolation adapter | [Adapter contracts](docs/en/reference.md#installed-protection-boundary) |
 | Diagnose a stopped task | [Reading the event log](docs/en/reference.md#reading-the-event-log) |

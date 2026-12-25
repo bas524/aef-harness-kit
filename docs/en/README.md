@@ -11,6 +11,7 @@ Choose an edition below. Commands, field names and required headings retain thei
 | Документ · Document | Русский | English |
 |---|---|---|
 | `GETTING-STARTED` | [RU](../../GETTING-STARTED.md) | [EN](../../GETTING-STARTED.en.md) |
+| Дизайнер интерфейсов · UI design agent | [RU](../add-agent.md) | [EN](add-agent.md) |
 | `PROJECT` | [RU](../../PROJECT.md) | [EN](../../PROJECT.en.md) |
 | `README` | [RU](../../README.md) | [EN](../../README.en.md) |
 
