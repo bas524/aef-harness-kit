@@ -251,6 +251,24 @@ ID: REQ-1
             self.change, root=self.root
         )
 
+    def make_partial(self):
+        extra = (
+            self.spec.read_text()
+            .split("### Requirement:", 1)[1]
+            .replace("Return result", "Later result")
+            .replace("REQ-1", "REQ-2")
+        )
+        self.spec.write_text(self.spec.read_text() + "\n### Requirement:" + extra)
+        plan = {
+            "allowed": ["REQ-1"],
+            "blocked": {"Q1": ["REQ-2"]},
+            "stop_when": "Work depends on Q1",
+        }
+        raw = self.tasks.read_text()
+        block = "\n```aef-admission\n" + json.dumps(plan) + "\n```\n"
+        self.tasks.write_text(raw.replace("## Evidence", block + "## Evidence"))
+        return raw
+
     def engine(self):
         return importlib.import_module("workflow_runtime").Runtime(self.root)
 
@@ -778,21 +796,7 @@ class NativeWorkflow(unittest.TestCase):
 
     def test_native_partial_lifecycle(self):
         """NW-10: partial flows through reviewer and stops before knowledge or full acceptance."""
-        extra = (
-            self.f.spec.read_text()
-            .split("### Requirement:", 1)[1]
-            .replace("Return result", "Later result")
-            .replace("REQ-1", "REQ-2")
-        )
-        self.f.spec.write_text(self.f.spec.read_text() + "\n### Requirement:" + extra)
-        plan = {
-            "allowed": ["REQ-1"],
-            "blocked": {"Q1": ["REQ-2"]},
-            "stop_when": "Work depends on Q1",
-        }
-        raw = self.f.tasks.read_text()
-        block = "\n```aef-admission\n" + json.dumps(plan) + "\n```\n"
-        self.f.tasks.write_text(raw.replace("## Evidence", block + "## Evidence"))
+        raw = self.f.make_partial()
         e = self.f.engine()
         synthetic = SyntheticExecution(self.f, e)
         with (
@@ -1657,6 +1661,20 @@ def recovery_worker(folder, point):
     e = f.engine()
     s = e.store(f.change)
     actor = SyntheticExecution(f, e)
+    scenario = base / "stop-case.json"
+    if scenario.exists():
+        # The controller must already know the outcome when a diagnostic is appended.
+        original_route = runtime.route.route
+
+        def with_diagnostic(ctx):
+            with (base / "routed-once").open("x"):
+                pass
+            try:
+                return original_route(ctx)
+            finally:
+                runtime.route.jlog(ctx, "CONSULT reason=diagnostic-only")
+
+        runtime.route.route = with_diagnostic
     original_observe = s.observe
     write = journal.atomic
 
@@ -1708,6 +1726,10 @@ def recovery_worker(folder, point):
         if point in ("waiver", "waiver-ready"):
             packet = json.loads(result["stdout"])
             packet["evidence_summary"] = "REQ-1 check is not applicable."
+            result["stdout"] = json.dumps(packet)
+        if scenario.exists():
+            packet = json.loads(result["stdout"])
+            packet.update(json.loads(scenario.read_text()))
             result["stdout"] = json.dumps(packet)
         if point in ("refused", "paused", "pause-again", "pause-blank", "pause-missing"):
             packet = json.loads(result["stdout"])
@@ -1772,11 +1794,13 @@ def events(store, kind):
 
 
 class Recovery(unittest.TestCase):
-    def fixture(self, stage="critic", profile="product", *, checks=None, limit=None, linked=False, client_variant=None):
+    def fixture(self, stage="critic", profile="product", *, checks=None, limit=None, linked=False, client_variant=None, setup=None):
         tmp = tempfile.TemporaryDirectory(prefix="verified-stage-")
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name).resolve()
         f = self.f = Fixture(self.base)
+        if setup:
+            setup(f)
         if client_variant is not None:
             from vendor_neutral import client, ENV
             wrapper = client(self.base / "wrapper", client_variant)
@@ -2053,6 +2077,82 @@ class Recovery(unittest.TestCase):
         self.assertEqual(self.store.events(), before)
         self.assertEqual(len(events(self.store, "package-consumed")), 2)
         self.assertEqual(self.calls(), ["producer"])
+
+    def test_stop_recovery(self):
+        """NW-3/VR-3: two crashes, one launch and one durable routing decision."""
+        def limits(f):
+            env = f.root / ".aef/policies/chain.env"
+            put(env, env.read_text().replace('CHAIN_MAX_CRITIC_ROUNDS="5"', 'CHAIN_MAX_CRITIC_ROUNDS="1"')
+                + 'CHAIN_MAX_ITER="1"\n')
+
+        cases = (
+            ("producer", {"status": "escalated"}, None, "ESCALATED", "resume"),
+            ("reviewer", {"status": "rejected"}, limits, "ESCALATE", "resume"),
+            ("critic", {"verdict": "critical"}, None, "CRITIC verdict=critical", "resume"),
+            ("critic", {"verdict": "needs-work"}, None, "CRITIC verdict=needs-work", "resume"),
+            ("critic", {"verdict": "clean", "questions": [{}]}, limits, "CRITIC-LIMIT", "resume"),
+            ("producer", {"status": "unknown"}, None, "UNKNOWN-STATUS", None),
+            ("critic", {}, None, "DISPUTE-MISSING", None),
+            ("reviewer", {}, Fixture.make_partial, "PARTIAL-COMPLETE", None),
+            ("explainer", {}, None, "acceptance required", "accept"),
+        )
+        for role, packet, setup, reason, action in cases:
+            with self.subTest(reason=reason):
+                self.fixture(role, setup=setup)
+                if reason == "DISPUTE-MISSING":
+                    put(self.store.path / "chain.log", "2026-01-01T00:00:00Z | DISPUTE-OPENED "
+                        "spec=01-feature attempt=Q1-a1 question=Q1 source=AC-1 digest=missing\n")
+                put(self.base / "stop-case.json", json.dumps(packet))
+                count = len(events(self.store, "package-consumed"))
+                self.step("execution-completed", 74)
+                launch = self.store.latest("execution-started")["data"]["state"]
+                calls = self.calls()
+                self.assertEqual(calls.count(role), 1)
+                self.step("package-consumed", 74)
+                saved = self.store.latest("package-consumed")["data"]["state"]
+                restored = self.step()
+                self.assertEqual(restored, saved)
+                current = self.e.status(self.f.change)
+                self.assertEqual(self.step(), current)
+                self.assertEqual(self.calls(), calls)
+                self.assertEqual(len(events(self.store, "package-consumed")), count + 1)
+                self.assertEqual(current["role_launches"], launch["role_launches"])
+                self.assertEqual(current["iteration"], launch["iteration"])
+                self.assertIsNone(current["pending_plan"])
+                self.assertTrue((self.store.path / "chain.log").read_text().rstrip().endswith("diagnostic-only"))
+                self.assertEqual(current["reason"], reason)
+                blocked = reason in ("UNKNOWN-STATUS", "DISPUTE-MISSING")
+                self.assertEqual(current["state"], "blocked" if blocked else "waiting")
+                self.assertEqual(current.get("decision_card", {}).get("action"), action)
+                self.assertEqual(current["next_action"], "revise-contract" if reason == "PARTIAL-COMPLETE" else None)
+                if blocked:
+                    with self.assertRaisesRegex(ValueError, "no fresh pending human decision"):
+                        self.e.record_decision(self.f.change, "fixture-message")
+                    with self.assertRaisesRegex(ValueError, "not waiting for a fresh decision"):
+                        self.e.resume(self.f.change, "unused")
+
+    def test_unknown_route_outcome_cannot_dispatch(self):
+        import route
+        original = route.route
+        for plan, reason in ((False, "unrecognized-result"), (True, "conflicting route outcomes")):
+            with self.subTest(plan=plan):
+                self.fixture("producer")
+
+                def unknown(ctx):
+                    if plan:
+                        original(ctx)
+                        self.assertTrue(ctx.plan)
+                    return "unrecognized-result"
+
+                with patch.object(route, "route", side_effect=unknown), \
+                        patch("workflow_runtime.run_protected", side_effect=self.actor.run):
+                    result = self.e.next(self.f.change)
+                self.assertEqual(result["state"], "blocked")
+                self.assertEqual(result["reason"], reason)
+                self.assertIsNone(result["pending_plan"])
+                self.assertNotIn("decision_card", result)
+                self.assertEqual(self.step(), result)
+                self.assertEqual(self.calls(), [])
 
     def test_pause_question_after_restart(self):
         self.fixture("producer")
