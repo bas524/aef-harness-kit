@@ -1012,13 +1012,16 @@ class Runtime:
             else ""
         )
         try:
-            outcome = route.route(ctx)
-        except route.StopChain:
-            outcome = None
+            outcome = reason = route.route(ctx)
+        except route.StopChain as stop:
+            outcome, reason = stop.code, stop.reason
+        # A plan and a stop are mutually exclusive. Never guess which one to execute.
+        if outcome is not None and ctx.plan is not None:
+            ctx.plan = None
+            outcome = reason = "conflicting route outcomes"
         new_log = (draft / "chain.log").read_text()[len(before_log):].replace(str(draft), str(s.path))
         if ctx.plan and "prompt" in ctx.plan:
             ctx.plan["prompt"] = str(s.path / Path(ctx.plan["prompt"]).name)
-        events = set() if outcome == "PAUSED" else {kind for kind, _ in route.journal_events(new_log)}
         state.update(
             last_receipt=receipt["event_hash"],
             pending_plan=ctx.plan,
@@ -1057,7 +1060,7 @@ class Runtime:
             if package["status"] == "rejected":
                 state.pop("reviewed_code", None)
                 state["repeat_reason"] = {"rejected_receipt": receipt["event_hash"]}
-        elif "EXPLAINED" in events:
+        elif outcome == "EXPLAINED":
             output = s.path / "outputs" / data["execution_id"]
             explanation = safe_file(Path(package["artifact"]), output).read_bytes()
             if not explanation.strip():
@@ -1068,30 +1071,20 @@ class Runtime:
                 reason="acceptance required",
                 decision_action="accept",
             )
-        elif "PARTIAL-COMPLETE" in events:
+        elif outcome == "PARTIAL-COMPLETE":
             state.update(
                 state="waiting",
                 reason="PARTIAL-COMPLETE",
                 decision_action=None,
                 next_action="revise-contract",
             )
-        elif events & {
-            "ESCALATED",
-            "CRITIC",
-            "CRITIC-LIMIT",
-            "ESCALATE",
-            "CEILING",
-        }:
-            state.update(
-                state="waiting",
-                reason=new_log.strip().splitlines()[-1],
-                decision_action="resume",
-            )
+        elif outcome in ("ESCALATED", "CRITIC", "CRITIC-LIMIT", "ESCALATE", "CEILING"):
+            state.update(state="waiting", reason=reason, decision_action="resume")
         else:
             state.update(
                 state="blocked",
-                reason="router refused result",
-                decision_action="resume",
+                reason=reason or "router refused result",
+                decision_action=None,
             )
         plan = s.publication_plan(draft, publication)
         s.observe(

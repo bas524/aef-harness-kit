@@ -203,7 +203,11 @@ def native_prompt(stage, iteration):
 
 
 class StopChain(Exception):
-    """stop(): the call ends here, with code 0 (X1)."""
+    """Stop this call. The legacy CLI still exits with code 0 (X1)."""
+
+    def __init__(self, code, *, verdict=None):
+        self.code = code
+        self.reason = code if verdict is None else f"{code} verdict={verdict}"
 
 
 class Context:
@@ -312,11 +316,12 @@ def marker_digests(path):
         return set()
 
 
-def stop(ctx, journal_msg, human_msg):
-    jlog(ctx, journal_msg)
+def stop(ctx, code, fields, human_msg, *, verdict=None):
+    outcome = StopChain(code, verdict=verdict)
+    jlog(ctx, f"{outcome.reason} {fields}")
     say(human_msg)
     mark_routed(ctx)
-    raise StopChain()
+    raise outcome
 
 
 def router_error(ctx, exc):
@@ -471,22 +476,22 @@ def check_evidence(ctx):
     ev = ctx.data.get("evidence")
     kind = _kind(ev)
     if kind != "array":
-        stop(ctx, f"BAD-EVIDENCE pkg={os.path.basename(ctx.pkg)} type={kind}",
+        stop(ctx, "BAD-EVIDENCE", f"pkg={os.path.basename(ctx.pkg)} type={kind}",
              f"evidence должен быть массивом путей к логам реальных прогонов, а не '{kind}' (Стандарт 15) -> остановка")
     if len(ev) == 0:
-        stop(ctx, f"BAD-EVIDENCE pkg={os.path.basename(ctx.pkg)} empty",
+        stop(ctx, "BAD-EVIDENCE", f"pkg={os.path.basename(ctx.pkg)} empty",
              "evidence пуст: стадия без воспроизводимого прогона ничего не проверила (Стандарт 15) -> остановка")
     for p in ev:
         if not isinstance(p, str):
-            stop(ctx, f"BAD-EVIDENCE pkg={os.path.basename(ctx.pkg)} element={_kind(p)}",
+            stop(ctx, "BAD-EVIDENCE", f"pkg={os.path.basename(ctx.pkg)} element={_kind(p)}",
                  f"в evidence не путь, а '{_kind(p)}': evidence — массив путей к логам (Стандарт 15) -> остановка")
         if not p:  # an empty path names no run (S3)
-            stop(ctx, f"BAD-EVIDENCE pkg={os.path.basename(ctx.pkg)} blank",
+            stop(ctx, "BAD-EVIDENCE", f"pkg={os.path.basename(ctx.pkg)} blank",
                  "в evidence пустой путь: он не указывает на вывод прогона (Стандарт 15) -> остановка")
         if not p.startswith("/"):
             p = f"{ctx.root}/{p}"
         if not (os.path.isfile(p) and os.stat(p).st_size > 0):  # a directory is not a run log (S3)
-            stop(ctx, f"FABRICATED pkg={os.path.basename(ctx.pkg)} missing_evidence={p}",
+            stop(ctx, "FABRICATED", f"pkg={os.path.basename(ctx.pkg)} missing_evidence={p}",
                  f"файла из evidence нет или он пуст: {p}. Это сфабрикованная проверка (Стандарт 15) -> остановка")
     jlog(ctx, f"EVIDENCE ok pkg={os.path.basename(ctx.pkg)} files={len(ev)}")
 
@@ -498,7 +503,7 @@ def check_evidence_tree(ctx):
     claimed = claimed.rstrip("\n") if isinstance(claimed, str) else ""
     name = os.path.basename(ctx.pkg)
     if not claimed:
-        stop(ctx, f"BAD-EVIDENCE-TREE pkg={name} stage={ctx.stage}",
+        stop(ctx, "BAD-EVIDENCE-TREE", f"pkg={name} stage={ctx.stage}",
              "нет evidence_tree: свидетельство не привязано к редакции кода (Стандарт 15, .aef/checks/fingerprint.py) "
              "-> запрет по умолчанию, остановка")
     err = os.path.join(ctx.outdir, ".fingerprint.err")
@@ -506,11 +511,11 @@ def check_evidence_tree(ctx):
     if not ok or not now:
         with open(err, encoding="utf-8", errors="surrogateescape") as f:
             detail = f.read().replace("\n", " ")[:160]
-        stop(ctx, f"FINGERPRINT-FAILED pkg={name} stage={ctx.stage} error={detail}",
+        stop(ctx, "FINGERPRINT-FAILED", f"pkg={name} stage={ctx.stage} error={detail}",
              "отпечаток дерева не вычисляется (подмодули, ошибка git, незаполненный слот каталога): сверить "
              "свидетельство не с чем -> остановка")
     if claimed != now:
-        stop(ctx, f"STALE-EVIDENCE pkg={name} stage={ctx.stage} claimed={claimed} now={now or '?'}",
+        stop(ctx, "STALE-EVIDENCE", f"pkg={name} stage={ctx.stage} claimed={claimed} now={now or '?'}",
              "свидетельство снято на другой редакции кода: после прогона дерево изменилось (Стандарт 15) -> "
              "остановка, прогон повторяется")
     jlog(ctx, f"TREE ok pkg={name} stage={ctx.stage} {now}")
@@ -586,7 +591,7 @@ def check_disputes(ctx):
                 continue
             att = os.path.basename(f)[:-5]
             if not any(a == att for a, _ in reg):
-                stop(ctx, f"DISPUTE-UNREGISTERED spec={ctx.spec} record=disputes/{att}.json",
+                stop(ctx, "DISPUTE-UNREGISTERED", f"spec={ctx.spec} record=disputes/{att}.json",
                      f"запись оспаривания {att} не зарегистрирована оснасткой: заводится только через "
                      "python3 .aef/checks/critic_dispute.py open -> остановка")
     if not reg:
@@ -595,16 +600,16 @@ def check_disputes(ctx):
     for att, dg in reg:
         f = os.path.join(ddir, f"{att}.json")
         if not (os.path.exists(f) and os.stat(f).st_size > 0 and not os.path.islink(f)):
-            stop(ctx, f"DISPUTE-MISSING spec={ctx.spec} attempt={att}",
+            stop(ctx, "DISPUTE-MISSING", f"spec={ctx.spec} attempt={att}",
                  f"зарегистрированная попытка оспаривания {att} удалена: закрыть вопрос можно только решением "
                  "критика или Owner -> остановка")
         if dispute_digest(ctx.root, f) != dg:
-            stop(ctx, f"DISPUTE-TAMPERED spec={ctx.spec} attempt={att}",
+            stop(ctx, "DISPUTE-TAMPERED", f"spec={ctx.spec} attempt={att}",
                  f"исходные поля записи {att} изменены после регистрации -> остановка")
         st = dispute_state(ctx, events, att)
         rec = _load_json(f)
         if st == "open" and isinstance(rec, dict) and "resolution" in rec:
-            stop(ctx, f"DISPUTE-TAMPERED spec={ctx.spec} attempt={att} resolution_without_event",
+            stop(ctx, "DISPUTE-TAMPERED", f"spec={ctx.spec} attempt={att} resolution_without_event",
                  f"в записи {att} есть resolution, но маршрутизатор его не записывал: закрыть вопрос в обход "
                  "критика нельзя -> остановка")
         if st == "open":
@@ -617,13 +622,13 @@ def check_disputes(ctx):
             pending += f" {att}"
     if pending:
         consult_hint(ctx, "ESCALATED")
-        stop(ctx, f"DISPUTE-UNRESOLVED spec={ctx.spec} attempts={pending[1:]}",
+        stop(ctx, "DISPUTE-UNRESOLVED", f"spec={ctx.spec} attempts={pending[1:]}",
              f"оспаривание передано Owner:{pending}. До записи его решения (python3 .aef/checks/critic_dispute.py decide) "
              "продолжение запрещено (Том IV, §5.3)")
     if not open_attempts:
         return
     if ctx.stage != "critic" or ctx.model != ctx.cfg.get("MODEL_CRITIC", ""):
-        stop(ctx, f"BAD-DISPUTE spec={ctx.spec} unexpected_decider stage={ctx.stage} model={ctx.model}",
+        stop(ctx, "BAD-DISPUTE", f"spec={ctx.spec} unexpected_decider stage={ctx.stage} model={ctx.model}",
              f"решение по оспариванию принимает настроенная стадия критика (модель {ctx.cfg.get('MODEL_CRITIC', '')}), "
              f"а пришло от {ctx.stage}/{ctx.model} -> остановка")
     qs = ctx.data.get("questions") or []
@@ -633,7 +638,7 @@ def check_disputes(ctx):
     except Exception:
         err = "пакет не разбирается"
     if err:
-        stop(ctx, f"BAD-DISPUTE spec={ctx.spec} {err.replace(' ', '_')}",
+        stop(ctx, "BAD-DISPUTE", f"spec={ctx.spec} {err.replace(' ', '_')}",
              f"решения по оспариванию не приняты: {err} (Том IV, §5.3) -> запрет по умолчанию, остановка")
     for att, _, _ in open_attempts:
         f = os.path.join(ddir, f"{att}.json")
@@ -645,7 +650,7 @@ def check_disputes(ctx):
                 with open(os.path.join(ddir, copy), "wb") as dst:
                     dst.write(ctx.raw)  # the decided package is the parsed snapshot, not the file now (M-27)
             except OSError:
-                stop(ctx, f"BAD-DISPUTE spec={ctx.spec} attempt={att} write_failed=copy", "пакет решения не сохранён -> остановка")
+                stop(ctx, "BAD-DISPUTE", f"spec={ctx.spec} attempt={att} write_failed=copy", "пакет решения не сохранён -> остановка")
         rec = _load_json(f)
         sf = _text(rec, "sdd")
         if not sf.startswith("/"):
@@ -665,7 +670,7 @@ def check_disputes(ctx):
         except (OSError, ValueError):
             if os.path.exists(f + ".tmp"):
                 os.remove(f + ".tmp")
-            stop(ctx, f"BAD-DISPUTE spec={ctx.spec} attempt={att} write_failed=record",
+            stop(ctx, "BAD-DISPUTE", f"spec={ctx.spec} attempt={att} write_failed=record",
                  "решение критика не удалось сохранить, исходная запись не тронута -> остановка")
         jlog(ctx, f"DISPUTE spec={ctx.spec} attempt={att} decision={dec['decision']} resolved_by={ctx.model} "
                   f"record=disputes/{att}.json package=disputes/{copy}")
@@ -673,7 +678,7 @@ def check_disputes(ctx):
             pending += f" {att}"
     if pending:
         consult_hint(ctx, "ESCALATED")
-        stop(ctx, f"DISPUTE-UNRESOLVED spec={ctx.spec} attempts={pending[1:]}",
+        stop(ctx, "DISPUTE-UNRESOLVED", f"spec={ctx.spec} attempts={pending[1:]}",
              f"критик не разрешил оспаривание:{pending} -> решает Owner (python3 .aef/checks/critic_dispute.py decide), остановка")
 
 
@@ -708,7 +713,7 @@ def current_input(ctx):
     ok, snap = fingerprint(ctx, paths=[ctx.sdd]) if isinstance(data, dict) else (False, "")
     if not isinstance(data, dict) or not ok or not snap:
         why = r.stderr.decode("utf-8", "replace").strip().replace("\n", " ")[:200] or "снимок SDD не вычисляется"
-        stop(ctx, f"INPUT-UNREADABLE spec={ctx.spec} sdd={ctx.sdd}",
+        stop(ctx, "INPUT-UNREADABLE", f"spec={ctx.spec} sdd={ctx.sdd}",
              f"вход разбора не прочитан ({why}): вердикт по нему не проверить -> запрет по умолчанию, остановка")
     return data, snap
 
@@ -749,7 +754,7 @@ def current_admission(ctx, data, critic=False):
         targets = admission.check_targets(ctx.root, declared["admission"]["target_files"], forbidden)
         return dict(plan, target_files=targets, scope_sha256=sha)
     except (ValueError, OSError, UnicodeError) as e:
-        stop(ctx, f"BAD-ADMISSION spec={ctx.spec}", f"ограниченный допуск не подтверждён: {e} -> остановка")
+        stop(ctx, "BAD-ADMISSION", f"spec={ctx.spec}", f"ограниченный допуск не подтверждён: {e} -> остановка")
 
 
 def record_critic_input(ctx):
@@ -771,7 +776,7 @@ def record_critic_input(ctx):
             os.remove(path + ".tmp")
         except OSError:
             pass
-        stop(ctx, f"NO-CRITIC-INPUT spec={ctx.spec} reason=write",
+        stop(ctx, "NO-CRITIC-INPUT", f"spec={ctx.spec} reason=write",
              "запись входа разбора не сохранена: агент-автор по этому вердикту не запускается -> остановка")
     digest = git_out(ctx.root, "hash-object", "--stdin", data=canonical_json(rec) + b"\n").strip()
     jlog(ctx, f"CRITIC-INPUT spec={ctx.spec} digest={digest}")
@@ -786,7 +791,7 @@ def check_critic_input(ctx, point):
     path = os.path.join(ctx.outdir, "critic.input.json")
     rec = _load_json(path) if os.path.isfile(path) else None
     if not _record_ok(rec):
-        stop(ctx, f"NO-CRITIC-INPUT spec={ctx.spec} point={point}",
+        stop(ctx, "NO-CRITIC-INPUT", f"spec={ctx.spec} point={point}",
              "записи входа разбора нет или она не разбирается: неизвестно, что разбирал критик -> нужен новый раунд "
              "критика (Том IV, §5.3), остановка")
     data, snap = current_input(ctx)
@@ -794,7 +799,7 @@ def check_critic_input(ctx, point):
     what = admission.record_issue(rec, ctx.sdd, snap, data, scope)
     if what:
         extra = "" if what in ("sdd", "admission") else ". Нужно обновить ссылку в SDD на текущую редакцию документа"
-        stop(ctx, f"INPUT-CHANGED spec={ctx.spec} what={what} point={point}",
+        stop(ctx, "INPUT-CHANGED", f"spec={ctx.spec} what={what} point={point}",
              f"вход разбора изменился после вердикта критика ({what}): нужен новый раунд критика (Том IV, §5.3)"
              f"{extra} -> остановка")
     jlog(ctx, f"INPUT ok spec={ctx.spec} point={point}")
@@ -808,19 +813,19 @@ def check_partial_result(ctx):
     try:
         plan = admission.read_plan(ctx.native_contract.text if ctx.native_contract is not None else _read(ctx.sdd))
     except (ValueError, OSError) as e:
-        stop(ctx, f"BAD-ADMISSION spec={ctx.spec}", f"неверная граница допуска: {e}")
+        stop(ctx, "BAD-ADMISSION", f"spec={ctx.spec}", f"неверная граница допуска: {e}")
     if plan is None and not (isinstance(rec, dict) and rec.get("admission") is not None):
         return
     scope = check_critic_input(ctx, ctx.status)
     if scope is None:
         return
     if ctx.status in ("documented", "explained"):
-        stop(ctx, f"PARTIAL-NOT-ACCEPTED spec={ctx.spec}", "ограниченный допуск не разрешает полную приёмку или перенос знания")
+        stop(ctx, "PARTIAL-NOT-ACCEPTED", f"spec={ctx.spec}", "ограниченный допуск не разрешает полную приёмку или перенос знания")
     ids = ctx.data.get("requirement_ids")
     if not admission.string_set(ids) or set(ids) != set(scope["allowed"]):
-        stop(ctx, f"ADMISSION-SCOPE spec={ctx.spec} field=requirement_ids", "пакет должен называть точно allowed ID")
+        stop(ctx, "ADMISSION-SCOPE", f"spec={ctx.spec} field=requirement_ids", "пакет должен называть точно allowed ID")
     if ctx.stage == "producer" and not set(ctx.data.get("target_files") or []).issubset(scope["target_files"]):
-        stop(ctx, f"ADMISSION-SCOPE spec={ctx.spec} field=target_files", "агент-автор расширил целевой набор допуска")
+        stop(ctx, "ADMISSION-SCOPE", f"spec={ctx.spec} field=target_files", "агент-автор расширил целевой набор допуска")
 
 
 def _load_json(path):
@@ -849,13 +854,13 @@ def accepted_knowledge_files(ctx):
     stream = canonical_json(data) + b"\n" if data is not None else b""
     if (not os.path.exists(rec) or os.stat(rec).st_size == 0 or os.path.islink(rec)
             or git_out(ctx.root, "hash-object", "--stdin", data=stream).strip() != dg):
-        stop(ctx, f"KNOWLEDGE-RECORD-CHANGED pkg={os.path.basename(ctx.pkg)} stage={ctx.stage}",
+        stop(ctx, "KNOWLEDGE-RECORD-CHANGED", f"pkg={os.path.basename(ctx.pkg)} stage={ctx.stage}",
              "запись о принятом состоянии стадии знания удалена или изменена -> остановка")
     files = data.get("files") if isinstance(data, dict) else None
     files = [x for x in files if isinstance(x, str)] if isinstance(files, list) else []
     same = (fingerprint(ctx, paths=files)[1] == snap) if files else snap == ""
     if not same:
-        stop(ctx, f"KNOWLEDGE-CHANGED pkg={os.path.basename(ctx.pkg)} stage={ctx.stage}",
+        stop(ctx, "KNOWLEDGE-CHANGED", f"pkg={os.path.basename(ctx.pkg)} stage={ctx.stage}",
              "файлы стадии знания изменены после её приёмки: стадия объяснения не вправе менять свои входы -> остановка")
     return files
 
@@ -874,7 +879,7 @@ def scope_declared(stage, targets, producer_targets, knowledge_files):
 
 def bad_source(ctx, name, field):
     """A field the router reads from another package of the task has the wrong type (review r1 M-14, B1, B2)."""
-    stop(ctx, f"BAD-SOURCE pkg={name} field={field}",
+    stop(ctx, "BAD-SOURCE", f"pkg={name} field={field}",
          f"поле {field} в {name} не того типа: маршрутизатор не читает его молча -> остановка")
 
 
@@ -910,7 +915,7 @@ def check_scope_lock(ctx):
         if not declared or f not in declared:
             out += f" {f}"
     if out:
-        stop(ctx, f"SCOPE-VIOLATION pkg={os.path.basename(ctx.pkg)} stage={ctx.stage} files={out}",
+        stop(ctx, "SCOPE-VIOLATION", f"pkg={os.path.basename(ctx.pkg)} stage={ctx.stage} files={out}",
              f"правки вне target_files (Стандарт 18, целевой набор):{out} -> остановка, решает человек")
     jlog(ctx, f"SCOPE ok pkg={os.path.basename(ctx.pkg)} stage={ctx.stage}")
 
@@ -921,19 +926,19 @@ def check_kb_readonly(ctx):
     if kb in ("—", "-"):
         return
     if kb == "" or "{{" in kb:
-        stop(ctx, f"KB-UNBOUND pkg={name}",
+        stop(ctx, "KB-UNBOUND", f"pkg={name}",
              "PRODUCT_KB_PATH не задан в chain.env (Стандарт 18): укажи путь клона знания продукта или '—', "
              "если его нет -> остановка")
     if not kb.startswith("/"):
         kb = f"{ctx.root}/{kb}"
     if not git_out(kb, "rev-parse", "--git-dir"):
-        stop(ctx, f"KB-MISSING path={kb}", f"клон знания продукта не найден по пути {kb} (PRODUCT_KB_PATH) -> остановка")
+        stop(ctx, "KB-MISSING", f"path={kb}", f"клон знания продукта не найден по пути {kb} (PRODUCT_KB_PATH) -> остановка")
     dirty = git_out(kb, "status", "--porcelain")
     ahead = git_out(kb, "log", "--format=%h", "@{u}..HEAD")
     if dirty or ahead:
         nd = len([l for l in dirty.split("\n") if l])
         na = len([l for l in ahead.split("\n") if l])
-        stop(ctx, f"KB-WRITE pkg={name} stage={ctx.stage} changed={nd} commits={na}",
+        stop(ctx, "KB-WRITE", f"pkg={name} stage={ctx.stage} changed={nd} commits={na}",
              f"сессия задачи писала в репозиторий знания продукта {kb} (Стандарт 18): изменение знания продукта — "
              "отдельная задача -> остановка, решает человек")
     jlog(ctx, f"KB ok pkg={name} stage={ctx.stage}")
@@ -1054,26 +1059,26 @@ def check_pilot(ctx):
     if until in ("—", "-"):
         return
     if until == "" or "{{" in until:
-        stop(ctx, f"PILOT-UNBOUND pkg={name}",
+        stop(ctx, "PILOT-UNBOUND", f"pkg={name}",
              "PILOT_UNTIL не задан в chain.env (Стандарт 16): дата окончания пилота на неполной оснастке или '—', "
              "если оснастка полная -> остановка")
     if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", until) or pilot_date(until) is None:
-        stop(ctx, f"PILOT-BAD-DATE pkg={name} until={until}",
+        stop(ctx, "PILOT-BAD-DATE", f"pkg={name} until={until}",
              "PILOT_UNTIL должен быть существующей датой YYYY-MM-DD (UTC) -> остановка")
     path = rec if rec.startswith("/") else ("" if rec == "" or "{{" in rec else f"{ctx.root}/{rec}")
     if not path or not os.path.isfile(path) or os.stat(path).st_size == 0:
-        stop(ctx, f"PILOT-UNRECORDED pkg={name} until={until}",
+        stop(ctx, "PILOT-UNRECORDED", f"pkg={name} until={until}",
              "пилот на неполной оснастке без записи решения «Принятие риска» (PILOT_RECORD, openspec/schemas/aef/templates/support/pilot-exception.md) "
              "-> остановка")
     with open(path, "rb") as f:
         text = f.read().replace(b"\r", b"").decode("utf-8", "surrogateescape")
     recorded = "\n".join(re.findall(r"^- \*\*Дата окончания:\*\* *`?([0-9]{4}-[0-9][0-9]-[0-9][0-9])`? *$", text, re.M))
     if len([l for l in recorded.split("\n") if l]) != 1 or recorded != until:
-        stop(ctx, f"PILOT-RECORD-MISMATCH pkg={name} until={until} recorded={recorded or 'none'}",
+        stop(ctx, "PILOT-RECORD-MISMATCH", f"pkg={name} until={until} recorded={recorded or 'none'}",
              f"дата PILOT_UNTIL ({until}) не совпадает с датой окончания в записи решения ({recorded or 'нет'}): "
              "продление — новая запись, а не правка слота -> остановка")
     if datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d") > until:
-        stop(ctx, f"PILOT-EXPIRED pkg={name} until={until}",
+        stop(ctx, "PILOT-EXPIRED", f"pkg={name} until={until}",
              f"срок пилота на неполной оснастке истёк {until} (Стандарт 16): работа останавливается, продление — "
              "новое решение -> остановка")
     plan = pilot_plan_check(path, until)
@@ -1081,19 +1086,19 @@ def check_pilot(ctx):
     if verdict == "OK":
         pass
     elif verdict == "UNREADABLE":
-        stop(ctx, f"PILOT-PLAN-INCOMPLETE pkg={name} record={rec} unreadable={detail}",
+        stop(ctx, "PILOT-PLAN-INCOMPLETE", f"pkg={name} record={rec} unreadable={detail}",
              f"запись решения о пилоте не удалось прочитать или проверить ({detail}): проверьте доступ к файлу, "
              "кодировку UTF-8 и сообщение Python выше -> остановка")
     elif verdict == "INCOMPLETE":
-        stop(ctx, f"PILOT-PLAN-INCOMPLETE pkg={name} record={rec}",
+        stop(ctx, "PILOT-PLAN-INCOMPLETE", f"pkg={name} record={rec}",
              f"план оценки в записи решения о пилоте не заполнен или неоднозначен (Стандарт 16, Приложение E): "
              f"{detail} -> остановка")
     elif verdict == "BAD-DATE":
-        stop(ctx, f"PILOT-PLAN-BAD-DATE pkg={name} until={until} evaluation={detail}",
+        stop(ctx, "PILOT-PLAN-BAD-DATE", f"pkg={name} until={until} evaluation={detail}",
              f"дата оценки в плане должна быть существующей датой YYYY-MM-DD не позже даты окончания {until} "
              "(Приложение E) -> остановка")
     else:
-        stop(ctx, f"PILOT-PLAN-UNREVIEWED pkg={name} record={rec}",
+        stop(ctx, "PILOT-PLAN-UNREVIEWED", f"pkg={name} record={rec}",
              "нет записи положительного результата проверки плана руководителем инженерной команды (Стандарт 16): "
              f"{detail} -> остановка")
     # Signatories, the plan's content and whether this task is inside the pilot's bounded
@@ -1211,15 +1216,15 @@ def dispatch(ctx, wrapper, label, prompt):
         if used >= limit:
             jlog(ctx, f"CEILING dispatches={used} max={limit}")
             say(f"достигнут потолок запусков {limit} — остановка (предохранитель)")
-            return
+            raise StopChain("CEILING")
     if wrapper == "" or wrapper.startswith("{{"):
         jlog(ctx, f"NO-WRAPPER wrapper='{wrapper}' next={label}")
         say(f"обёртка для '{label}' не задана в chain.env -> остановка, решает человек (запрет по умолчанию)")
-        return
+        raise StopChain("NO-WRAPPER")
     if not wrapper_exists(ctx, wrapper):
         jlog(ctx, f"NO-WRAPPER wrapper={wrapper} next={label}")
         say(f"обёртка '{wrapper}' не определена в оболочке -> остановка, решает человек (запрет по умолчанию)")
-        return
+        raise StopChain("NO-WRAPPER")
     if ctx.native_runtime is None:
         # Legacy dry runs count admitted routes too. Native next accounts for its own launches.
         with open(counter, "w") as f:
@@ -1252,7 +1257,7 @@ def next_gate(current, gates):
 
 def dispatch_gate(ctx, gate):
     if gate not in ("nfr", "conformance", "security"):
-        stop(ctx, f"UNKNOWN-GATE gate={gate}",
+        stop(ctx, "UNKNOWN-GATE", f"gate={gate}",
              f"неизвестный шлюз специалиста '{gate}' в SPECIALIST_GATES -> запрет по умолчанию, остановка.")
     key = gate.upper()
     values = dict(_common(ctx), GATE=gate, model=ctx.get(f"MODEL_{key}"), REVIEWS_DIR=ctx.get("REVIEWS_DIR"))
@@ -1317,7 +1322,7 @@ def critic_round(ctx):
         raise ValueError("CHAIN_MAX_CRITIC_ROUNDS должен быть положительным целым числом")
     limit = int(value)
     if ctx.iter < 1:
-        stop(ctx, "BAD-CRITIC-ROUND iteration=" + str(ctx.iter),
+        stop(ctx, "BAD-CRITIC-ROUND", "iteration=" + str(ctx.iter),
              "номер раунда критика должен быть положительным -> остановка")
     with open(os.path.join(ctx.outdir, "chain.log"), encoding="utf-8", errors="surrogateescape") as stream:
         events = journal_events(stream.read())
@@ -1361,7 +1366,7 @@ def critic_round(ctx):
                 legacy.append(int(match[1]))
     current = observed[ctx.digest]
     if current < max([0, *observed.values(), *legacy]):
-        stop(ctx, "STALE-CRITIC-ROUND digest=" + ctx.digest,
+        stop(ctx, "STALE-CRITIC-ROUND", "digest=" + ctx.digest,
              "результат старого раунда критика не возобновляет более позднюю проверку -> остановка")
     if rounds.get(ctx.digest) != current:
         jlog(ctx, "CRITIC-ROUND " + json.dumps({"round": current, "digest": ctx.digest}, sort_keys=True))
@@ -1370,7 +1375,7 @@ def critic_round(ctx):
 
 def stop_critic_limit(ctx, current, limit):
     consult_hint(ctx, "ESCALATED")
-    stop(ctx, f"CRITIC-LIMIT round={current} max={limit} spec={ctx.spec}",
+    stop(ctx, "CRITIC-LIMIT", f"round={current} max={limit} spec={ctx.spec}",
          f"предел раундов критика исчерпан ({current}/{limit}) -> решение Owner, автор не запускается")
 
 
@@ -1382,13 +1387,13 @@ def route(ctx):
         mark_routed(ctx, ".notready")
         say(f"имя пакета {ctx.pkg} содержит перевод строки: такие имена не поддерживаются — пакет не готов")
         jlog(ctx, f"NOT-READY pkg={os.path.basename(ctx.pkg)} invalid=name")
-        return
+        return "NOT-READY"
     data = read_package(ctx.pkg, ctx.raw)
     if isinstance(data, tuple):
         mark_routed(ctx, ".notready")
         say(f"в {ctx.pkg} нет поля '{data[1]}' — пакет не готов")
         jlog(ctx, f"NOT-READY pkg={os.path.basename(ctx.pkg)} missing={data[1]}")
-        return
+        return "NOT-READY"
     ctx.data = data
     ctx.spec = _text(data, "spec")
     ctx.status = _text(data, "status")
@@ -1410,7 +1415,7 @@ def route(ctx):
     # HANDOFF.md, stage x status: these statuses come from one stage only; any other pair is refused (S1).
     own = {"criticized": "critic", "produced": "producer", "documented": "docwriter", "explained": "explainer"}
     if status in own and stage != own[status]:
-        stop(ctx, f"UNEXPECTED {status} from stage={stage}",
+        stop(ctx, "UNEXPECTED", f"{status} from stage={stage}",
              f"{status} от неожиданной стадии '{stage}' (ожидается {own[status]}) -> запрет по умолчанию, остановка.")
     if status in ("produced", "approved", "rejected", "documented", "explained", "paused"):
         check_partial_result(ctx)
@@ -1419,7 +1424,7 @@ def route(ctx):
         qs = data.get("questions")
         qs = [] if qs is None else qs
         if not (isinstance(qs, list) and all(isinstance(q, dict) for q in qs)):
-            stop(ctx, f"BAD-QUESTIONS spec={spec} stage={stage}",
+            stop(ctx, "BAD-QUESTIONS", f"spec={spec} stage={stage}",
                  f"questions критика — '{_kind(qs)}', а не массив объектов -> запрет по умолчанию, остановка.")
         current, limit = critic_round(ctx)
         if current > limit:
@@ -1427,8 +1432,9 @@ def route(ctx):
         ctx.iter = current
         if verdict == "critical":
             consult_hint(ctx, "ESCALATED")
-            stop(ctx, f"CRITIC verdict=critical spec={spec}",
-                 "критический вердикт: замысел неясен или противоречив -> решает Owner, открытые оспаривания сохранены")
+            stop(ctx, "CRITIC", f"spec={spec}",
+                 "критический вердикт: замысел неясен или противоречив -> решает Owner, открытые оспаривания сохранены",
+                 verdict=verdict)
         check_disputes(ctx)
         nq = len(qs)
         if verdict == "clean" and nq > 0:
@@ -1447,9 +1453,9 @@ def route(ctx):
                 print(line, file=sys.stderr, flush=True)
             if current >= limit:
                 stop_critic_limit(ctx, current, limit)
-            stop(ctx, f"CRITIC verdict={verdict} questions={nq} spec={spec}",
+            stop(ctx, "CRITIC", f"questions={nq} spec={spec}",
                  f"вердикт критика '{verdict}' (вопросов: {nq}) -> спецификация недоопределена: оркестратор отвечает "
-                 "правкой секций answer_goes_to, а не в чате (§5.3)")
+                 "правкой секций answer_goes_to, а не в чате (§5.3)", verdict=verdict)
     elif status == "produced":
         # Standard 13, context axis: the reviewer gets the spec, the diff and the evidence paths to RE-RUN.
         ev = "".join(e.replace("\n", " ") + " " for e in data["evidence"])
@@ -1464,6 +1470,7 @@ def route(ctx):
             say(f"rejected на итерации {ctx.iter} >= {limit} -> эскалация к человеку (§5.3, запрет по умолчанию)")
             consult_hint(ctx, "ESCALATED")
             mark_routed(ctx)
+            return "ESCALATE"
         else:
             dispatch_producer(ctx, ctx.iter + 1, f"Стадия {stage} вернула rejected — см. {ctx.pkg} (замечания в "
                                                  ".artifact/.evidence). Исправь строго по замечаниям.", "Producer(revise)")
@@ -1475,14 +1482,14 @@ def route(ctx):
             g = next_gate(stage, gates)
         else:
             # a gate missing from SPECIALIST_GATES is not "the last gate" (S2)
-            stop(ctx, f"UNEXPECTED approved from stage={stage}",
+            stop(ctx, "UNEXPECTED", f"approved from stage={stage}",
                  f"approved от неожиданной стадии '{stage}' (шлюзы: {' '.join(gates) or 'нет'}) -> "
                  "запрет по умолчанию, остановка.")
         if g:
             dispatch_gate(ctx, g)
         else:
             if ctx.admission:
-                stop(ctx, f"PARTIAL-COMPLETE spec={spec}", "независимая часть проверена. Полная приёмка ждёт решения вопросов и нового clean")
+                stop(ctx, "PARTIAL-COMPLETE", f"spec={spec}", "независимая часть проверена. Полная приёмка ждёт решения вопросов и нового clean")
             dispatch_docwriter(ctx)
     elif status == "paused":
         # Standard 2 / Vol IV §5.2: a Stop-conditions clause hit; not an error and not a rejection.
@@ -1498,14 +1505,14 @@ def route(ctx):
         pd = data.get("product_delta", False)  # has("product_delta") is part of the rule
         pd = pd.rstrip("\n") if isinstance(pd, str) else pd  # "\n" is not a path (S5)
         if "product_delta" not in data or not (pd is None or (isinstance(pd, str) and len(pd) > 0)):
-            stop(ctx, f"BAD-PRODUCT-DELTA spec={spec} invalid",
+            stop(ctx, "BAD-PRODUCT-DELTA", f"spec={spec} invalid",
                  "product_delta обязан быть null (функция и доменная модель не менялись) или непустой строкой пути "
                  "к продуктовой дельте -> запрет по умолчанию, остановка.")
         pd = (pd or "").rstrip("\n")
         if pd:
             pdf = pd if pd.startswith("/") else f"{ctx.root}/{pd}"
             if not os.path.isfile(pdf) or os.stat(pdf).st_size == 0:
-                stop(ctx, f"FABRICATED pkg={os.path.basename(ctx.pkg)} missing_product_delta={pd}",
+                stop(ctx, "FABRICATED", f"pkg={os.path.basename(ctx.pkg)} missing_product_delta={pd}",
                      f"product_delta не указывает на непустой обычный файл: {pd} -> остановка")
         jlog(ctx, f"PRODUCT-DELTA spec={spec} path={pd or 'none'}")
         # Register the accepted state of the knowledge stage's files: the explanation stage inherits exactly this.
@@ -1513,7 +1520,7 @@ def route(ctx):
         if kfiles:
             ok, ksnap = fingerprint(ctx, paths=kfiles)
             if not ok:
-                stop(ctx, f"FINGERPRINT-FAILED pkg={os.path.basename(ctx.pkg)} stage={stage} knowledge_snapshot",
+                stop(ctx, "FINGERPRINT-FAILED", f"pkg={os.path.basename(ctx.pkg)} stage={stage} knowledge_snapshot",
                      "снимок файлов стадии знания не вычисляется -> остановка")
         else:
             ksnap = ""  # no paths, no snapshot
@@ -1524,7 +1531,7 @@ def route(ctx):
                 f.write(json.dumps(rec, ensure_ascii=False, indent=2) + "\n")
             os.replace(path + ".tmp", path)
         except OSError:
-            stop(ctx, f"KNOWLEDGE-RECORD-FAILED spec={spec}", "запись о принятом состоянии стадии знания не сохранена -> остановка")
+            stop(ctx, "KNOWLEDGE-RECORD-FAILED", f"spec={spec}", "запись о принятом состоянии стадии знания не сохранена -> остановка")
         digest = git_out(ctx.root, "hash-object", "--stdin", data=canonical_json(rec) + b"\n").strip()
         jlog(ctx, f"KNOWLEDGE-ACCEPTED spec={spec} record=knowledge.accepted.json digest={digest} snapshot={ksnap}")
         # The delta is written, so the explanation stage now has its input (Vol IV §5.1).
@@ -1550,16 +1557,17 @@ def route(ctx):
             say(f"есть продуктовая дельта: {pd} -> вместе с MR компонента заведи задачу знания (openspec/schemas/aef/templates/support/knowledge-task.md, "
                 ".aef/checks/kb-task.py) и поставь ссылку на неё в описание MR (Том IV, §10.6).")
         mark_routed(ctx)
+        return "EXPLAINED"
     elif status == "drafted":
         # Requirement breakdown (Vol IV §5.1): a draft addressed to a human; nothing is dispatched.
         if stage != "breakdown":
-            stop(ctx, f"UNEXPECTED drafted from stage={stage}",
+            stop(ctx, "UNEXPECTED", f"drafted from stage={stage}",
                  f"drafted от неожиданной стадии '{stage}' -> запрет по умолчанию, остановка.")
         qs = data.get("questions")
         qs = [] if qs is None else qs
         keys = ("id", "question", "options", "addressee", "blocking")
         if not (isinstance(qs, list) and all(isinstance(q, dict) and all(k in q for k in keys) for q in qs)):
-            stop(ctx, f"BAD-QUESTIONS spec={spec} stage={stage}",
+            stop(ctx, "BAD-QUESTIONS", f"spec={spec} stage={stage}",
                  "у вопроса разбора нет обязательного поля (id, question, options, addressee, blocking) -> "
                  "запрет по умолчанию, остановка.")
         nb = len([q for q in qs if q.get("blocking") is True])
@@ -1569,13 +1577,15 @@ def route(ctx):
         say(f"DRAFTED -> черновик разбора адресован человеку: править и подписать SDD своим Owner (блокирующих вопросов: {nb}).")
         say("черновик — не постановка: цепочка начнётся с критика, когда появится подписанная SDD (Том IV, §5.1).")
         mark_routed(ctx)
+        return "DRAFTED"
     elif status == "escalated":
         jlog(ctx, f"ESCALATED spec={spec} stage={stage}")
         say("ESCALATED -> точка решения человека (§5.3).")
         consult_hint(ctx, "ESCALATED")
         mark_routed(ctx)
+        return "ESCALATED"
     else:
-        stop(ctx, f"UNKNOWN-STATUS status={status}", f"неизвестный статус '{status}' -> запрет по умолчанию, остановка.")
+        stop(ctx, "UNKNOWN-STATUS", f"status={status}", f"неизвестный статус '{status}' -> запрет по умолчанию, остановка.")
 
 
 def _project_root():
