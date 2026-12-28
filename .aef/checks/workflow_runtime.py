@@ -386,6 +386,11 @@ class Runtime:
             }
         )
 
+        # Older snapshots carried the consumed action into later stages.
+        # Normalize the projection only, leaving the original events intact.
+        if state["state"] not in ("waiting", "interrupted") and state.get("decision_action"):
+            state["decision_action"] = None
+
         # A receipt is durable before the supervisor saves the state transition.
         if state.get("execution_id"):
             for item in reversed(events):
@@ -419,6 +424,7 @@ class Runtime:
                 return dict(
                     state,
                     state="blocked",
+                    decision_action=None,
                     reason="installation not active",
                     next_action=None,
                 )
@@ -426,6 +432,7 @@ class Runtime:
                 return dict(
                     state,
                     state="blocked",
+                    decision_action=None,
                     reason="archive recovery required",
                     next_action="archive",
                 )
@@ -451,6 +458,7 @@ class Runtime:
                 return dict(
                     state,
                     state="blocked",
+                    decision_action=None,
                     reason="reviewed code changed",
                     next_action="verify",
                 )
@@ -461,6 +469,7 @@ class Runtime:
                 return dict(
                     state,
                     state="blocked",
+                    decision_action=None,
                     reason="contract or installation changed",
                     next_action="critic",
                 )
@@ -762,6 +771,7 @@ class Runtime:
                 raise ValueError("correct the blocking input before continuing")
             state.update(
                 state="ready",
+                decision_action=None,
                 reason="human decision verified",
                 next_action=state["pending_plan"]["stage"],
                 repeat_reason={"decision": decision_id},
@@ -1037,6 +1047,7 @@ class Runtime:
                 state="ready",
                 stage=ctx.plan["stage"],
                 next_action=ctx.plan["stage"],
+                decision_action=None,
                 reason="route plan",
                 iteration=ctx.plan["iteration"],
             )
@@ -1666,6 +1677,7 @@ class Runtime:
         state.update(
             state="complete",
             next_action=None,
+            decision_action=None,
             reason="archived",
             audit=authorized["audit"],
         )

@@ -1071,7 +1071,8 @@ class NativeWorkflow(unittest.TestCase):
                     e.next(self.f.change)
             store = e.store(self.f.change)
             state = e._state(store)
-            self.assertEqual(state["decision_action"], "architecture")
+            # Older running snapshots still carried the consumed architecture request.
+            state["decision_action"] = "architecture"
             state["supervisor_pid"] = 99999999
             e._save(store, state)
             visible = e.status(self.f.change)
@@ -1093,6 +1094,7 @@ class NativeWorkflow(unittest.TestCase):
                 ]
             result = e.resume(self.f.change, decision)
             self.assertEqual(result["next_action"], "reviewer")
+            self.assertIsNone(result.get("decision_action"))
             self.assertEqual(actor.calls, ["critic", "producer"])
 
     def test_malformed_provenance_is_blocked(self):
@@ -1811,7 +1813,7 @@ def recovery_worker(folder, point):
             def crash(*args, **kwargs):
                 os._exit(74)
             e.receive = crash
-        result = e.next(f.change)
+        result = e.status(f.change) if point == "status" else e.next(f.change)
         print(json.dumps(result))
 
 
@@ -2202,6 +2204,56 @@ class Recovery(unittest.TestCase):
                 self.assertEqual(self.step(), result)
                 self.assertEqual(self.calls(), [])
 
+    def test_consumed_decisions_after_restart(self):
+        """Only a pending decision is actionable, including across receipt recovery."""
+        self.fixture("producer")
+        def check(state, phase, action):
+            self.assertEqual((state["state"], state["next_action"]), (phase, action))
+            self.assertIsNone(state.get("decision_action"))
+            self.assertNotIn("decision_card", state)
+
+        decision = self.store.latest("decision-consumed")["data"]
+        self.assertEqual(decision["state"]["architecture_decision"], decision["id"])
+        check(decision["state"], "ready", "producer")
+        check(self.step("status"), "ready", "producer")
+        self.step("execution-completed", 74)
+        interrupted = self.step("status")
+        self.assertEqual(interrupted["decision_card"]["action"], "resume")
+        check(self.step(), "ready", "reviewer")
+        check(self.step("status"), "ready", "reviewer")
+        with self.assertRaisesRegex(ValueError, "no fresh"):
+            self.e.record_decision(self.f.change, "fixture-message")
+        for role in ("docwriter", "explainer"):
+            check(self.step(), "ready", role)
+        self.assertEqual(self.step()["decision_action"], "accept")
+        self.assertEqual(self.step("status")["decision_card"]["action"], "accept")
+        accepted = self.actor.approve("accept")
+        self.assertEqual(accepted["acceptance_decision"],
+                         self.store.latest("decision-consumed")["data"]["id"])
+        check(accepted, "ready", "archive")
+        check(self.step("status"), "ready", "archive")
+        check(self.e.archive(self.f.change), "complete", None)
+        final = self.step("status")
+        check(final, "complete", None)
+        self.assertEqual(final["role_launches"], 5)
+        self.assertEqual([ev["data"]["action"] for ev in events(self.store, "decision-consumed")],
+                         ["architecture", "accept"])
+
+    def test_old_decision_projection(self):
+        """Reading legacy states must not rewrite their journal or repeat a decision."""
+        self.fixture("producer")
+        for phase, stale in (("ready", "architecture"), ("complete", "accept")):
+            with self.subTest(phase=phase):
+                state = self.e._state(self.store)
+                state.update(state=phase, decision_action=stale)
+                self.e._save(self.store, state)
+                before = self.store.events()
+                status = self.step("status")
+                self.assertEqual(status["state"], phase)
+                self.assertIsNone(status.get("decision_action"))
+                self.assertNotIn("decision_card", status)
+                self.assertEqual(self.store.events(), before)
+
     def test_pause_question_after_restart(self):
         self.fixture("producer")
         self.step("paused", 74)  # durable execution-completed, no receive yet
@@ -2217,8 +2269,13 @@ class Recovery(unittest.TestCase):
         self.assertEqual(self.step(), current)
         self.assertEqual(self.calls(), ["producer"])
         self.assertEqual(len(events(self.store, "package-consumed")), 2)
-        self.assertNotIn("question", self.step("inactive"))
-        self.assertNotIn("question", self.actor.approve("resume"))
+        inactive = self.step("inactive")
+        self.assertNotIn("question", inactive)
+        self.assertIsNone(inactive.get("decision_action"))
+        resumed = self.actor.approve("resume")
+        self.assertNotIn("question", resumed)
+        self.assertIsNone(resumed.get("decision_action"))
+        self.assertIsNone(self.step("status").get("decision_action"))
         self.assertNotIn("question", self.e.status(self.f.change))
         self.step("pause-again")
         again = self.e.status(self.f.change)
