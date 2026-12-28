@@ -1177,10 +1177,7 @@ def write_prompt(ctx, stage, template, values):
         parts += [template[pos:m.start()], values[m.group(1)]]
         pos = m.end()
     text = "".join(parts) + template[pos:]
-    if ctx.native_runtime is not None:
-        text = native_prompt(stage, values["iter"])
-    else:
-        text += "\nКонтракт передачи — событийный раздел .aef/policies/HANDOFF.md.\n"
+    text += "\nКонтракт передачи — событийный раздел .aef/policies/HANDOFF.md.\n"
     os.makedirs(ctx.outdir, exist_ok=True)
     path = f"{ctx.outdir}/{stage}.prompt.md"
     with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
@@ -1200,10 +1197,15 @@ def _common(ctx):
             "HEADLESS_RULE": HEADLESS_RULE, "TREE_RULE": TREE_RULE + rule, "UNTRUSTED_RULE": UNTRUSTED_RULE}
 
 
-def dispatch(ctx, wrapper, label, prompt):
+def dispatch(ctx, wrapper, label, stage, template, values, *, iteration=None):
     # Standard 16: the pilot admission gates a new launch, not the hand-over of a result
     # to a human (paused, explained, drafted, escalated still reach the human).
     check_pilot(ctx)
+    if ctx.native_runtime is None:
+        prompt = write_prompt(ctx, stage, template, values)
+    # Event logs identify the incoming package. A native plan names the outgoing round.
+    if ctx.native_runtime is None or iteration is None:
+        iteration = ctx.iter
     mark_routed(ctx)
     ctx.phase = "after-mark"
     if ctx.native_runtime is None:
@@ -1229,16 +1231,17 @@ def dispatch(ctx, wrapper, label, prompt):
         # Legacy dry runs count admitted routes too. Native next accounts for its own launches.
         with open(counter, "w") as f:
             f.write(f"{used + 1}\n")
-    log = f"{ctx.outdir}/{os.path.basename(prompt)[:-len('.prompt.md')]}.stdout.log"
-    execute = ctx.cfg.get("CHAIN_EXEC") or "0"
     say(f"{ctx.stage}/{ctx.status} @ {os.path.basename(ctx.pkg)} -> {label} на {wrapper} "
-        f"(задача {ctx.spec}, итерация {ctx.iter})")
-    jlog(ctx, f"DISPATCH from={ctx.stage}/{ctx.status} next={label} model={wrapper} spec={ctx.spec} iter={ctx.iter} "
-              f"prompt={prompt} log={log} exec={execute}")
+        f"(задача {ctx.spec}, итерация {iteration})")
+    event = f"DISPATCH from={ctx.stage}/{ctx.status} next={label} model={wrapper} spec={ctx.spec} iter={iteration}"
     if ctx.native_runtime is not None:
-        ctx.plan = {"stage": os.path.basename(prompt)[:-len(".prompt.md")], "wrapper": wrapper,
-                    "label": label, "prompt": prompt, "iteration": ctx.iter}
+        # Runtime.next builds and journals the actual request at launch.
+        jlog(ctx, f"{event} stage={stage}")
+        ctx.plan = {"stage": stage, "iteration": iteration}
         return ctx.plan
+    log = f"{ctx.outdir}/{stage}.stdout.log"
+    execute = ctx.cfg.get("CHAIN_EXEC") or "0"
+    jlog(ctx, f"{event} prompt={prompt} log={log} exec={execute}")
     if ctx.event_launcher is not None:
         ctx.event_launcher(ctx, wrapper, prompt, log, execute == "1")
     else:
@@ -1261,8 +1264,7 @@ def dispatch_gate(ctx, gate):
              f"неизвестный шлюз специалиста '{gate}' в SPECIALIST_GATES -> запрет по умолчанию, остановка.")
     key = gate.upper()
     values = dict(_common(ctx), GATE=gate, model=ctx.get(f"MODEL_{key}"), REVIEWS_DIR=ctx.get("REVIEWS_DIR"))
-    p = write_prompt(ctx, gate, PROMPT_GATE, values)
-    dispatch(ctx, ctx.get(f"WRAPPER_{key}"), f"Specialist({gate})", p)
+    dispatch(ctx, ctx.get(f"WRAPPER_{key}"), f"Specialist({gate})", gate, PROMPT_GATE, values)
 
 
 def dispatch_docwriter(ctx):
@@ -1271,15 +1273,13 @@ def dispatch_docwriter(ctx):
     cid = os.path.basename(ctx.sdd.rstrip("/")) or ctx.sdd[:1]
     cid = (cid[:-3] if cid.endswith(".md") and cid != ".md" else cid).rstrip("\n")
     values = dict(_common(ctx), cid=cid, OPENSPEC_DIR=ctx.get("OPENSPEC_DIR"), MODEL_DOCWRITER=ctx.get("MODEL_DOCWRITER"))
-    p = write_prompt(ctx, "docwriter", PROMPT_DOCWRITER, values)
-    dispatch(ctx, ctx.get("WRAPPER_DOCWRITER"), "DocWriter", p)
+    dispatch(ctx, ctx.get("WRAPPER_DOCWRITER"), "DocWriter", "docwriter", PROMPT_DOCWRITER, values)
 
 
 def dispatch_producer(ctx, iteration, reason, label):
     check_critic_input(ctx, "producer")
     values = dict(_common(ctx), ITER_ARG=str(iteration), REASON=reason, MODEL_PRODUCER=ctx.get("MODEL_PRODUCER"))
-    p = write_prompt(ctx, "producer", PROMPT_PRODUCER, values)
-    dispatch(ctx, ctx.get("WRAPPER_PRODUCER"), label, p)
+    dispatch(ctx, ctx.get("WRAPPER_PRODUCER"), label, "producer", PROMPT_PRODUCER, values, iteration=iteration)
 
 
 def dispatch_explainer(ctx):
@@ -1289,8 +1289,7 @@ def dispatch_explainer(ctx):
     cid = (cid[:-3] if cid.endswith(".md") and cid != ".md" else cid).rstrip("\n")
     values = dict(_common(ctx), cid=cid, OPENSPEC_DIR=ctx.get("OPENSPEC_DIR"), REVIEWS_DIR=ctx.get("REVIEWS_DIR"),
                   MODEL_EXPLAINER=ctx.get("MODEL_EXPLAINER"))
-    p = write_prompt(ctx, "explainer", PROMPT_EXPLAINER, values)
-    dispatch(ctx, ctx.get("WRAPPER_EXPLAINER"), "Explanation", p)
+    dispatch(ctx, ctx.get("WRAPPER_EXPLAINER"), "Explanation", "explainer", PROMPT_EXPLAINER, values)
 
 
 def _show(value, default=""):
@@ -1461,8 +1460,7 @@ def route(ctx):
         ev = "".join(e.replace("\n", " ") + " " for e in data["evidence"])
         values = dict(_common(ctx), ev=ev, TEST_DIR=ctx.get("TEST_DIR"), REQ_ID_PATTERN=ctx.get("REQ_ID_PATTERN"),
                       REVIEWS_DIR=ctx.get("REVIEWS_DIR"), MODEL_REVIEWER=ctx.get("MODEL_REVIEWER"))
-        p = write_prompt(ctx, "reviewer", PROMPT_REVIEWER, values)
-        dispatch(ctx, ctx.get("WRAPPER_REVIEWER"), "Reviewer", p)
+        dispatch(ctx, ctx.get("WRAPPER_REVIEWER"), "Reviewer", "reviewer", PROMPT_REVIEWER, values)
     elif status == "rejected":
         if ctx.iter >= int(ctx.cfg.get("CHAIN_MAX_ITER") or "5"):
             limit = ctx.cfg.get("CHAIN_MAX_ITER") or "5"

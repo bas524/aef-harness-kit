@@ -747,10 +747,13 @@ class NativeWorkflow(unittest.TestCase):
         """NW-3/5/10/12: native route to archive with human gates, exact observations and recovery."""
         e = self.f.engine()
         synthetic = SyntheticExecution(self.f, e)
+        route = importlib.import_module("route")
+        journal = importlib.import_module("workflow_journal")
         # Injection is deliberately confined to this test, never to the production CLI.
         with (
             patch.object(e, "doctor", return_value={"active": True}),
-            patch("workflow_runtime.run_protected", side_effect=synthetic.run),
+            patch("workflow_runtime.run_protected", side_effect=synthetic.run) as execute,
+            patch.object(route, "native_prompt", wraps=route.native_prompt) as render,
         ):
             state = e.next(self.f.change, target_files=["src/feature.py"])
             self.assertEqual(state["state"], "waiting", state)
@@ -776,6 +779,22 @@ class NativeWorkflow(unittest.TestCase):
             self.assertEqual(e.archive(self.f.change), state)
             self.assertEqual(e.next(self.f.change), state)
             self.assertEqual(len(synthetic.calls), 5)
+
+            # The durable record must match what the executor actually received.
+            sent = [call.args[2] for call in execute.call_args_list if call.args[2]]
+            self.assertEqual([req["role"] for req in sent], synthetic.calls)
+            self.assertTrue(journal.verify_export(state["audit"]))
+            path = Path(state["audit"]["path"])
+            records = [json.loads(line) for line in (path / "events.jsonl").read_text().splitlines()]
+            started = [ev for ev in records if ev["kind"] == "execution-started"]
+            self.assertEqual(len(started), len(sent))
+            for ev, req in zip(started, sent):
+                saved = json.loads((path / "blobs" / ev["blobs"]["request"]).read_bytes())
+                self.assertEqual(journal.digest(saved), ev["data"]["request_hash"])
+                self.assertEqual(saved, req)
+                self.assertTrue(saved["prompt"].strip())
+            self.assertEqual(render.call_count, len(sent))
+            self.assertFalse(list(path.glob("*.prompt.md")))
 
     def test_reviewer_cannot_mutate_author_file(self):
         """NW-9: observed reviewer writes block transition even for author-dirty files."""
@@ -1252,7 +1271,7 @@ class NativeWorkflow(unittest.TestCase):
                 "status": status,
                 "spec": self.f.change.name,
                 "sdd_ref": str(self.f.change.relative_to(self.f.root)),
-                "iteration": 1,
+                "iteration": 3,
                 "artifact": "fixture",
                 "evidence": ["fixture"],
                 "provenance": {"model": "fixture"},
@@ -1276,6 +1295,13 @@ class NativeWorkflow(unittest.TestCase):
             self.assertEqual(
                 ctx.plan["stage"] if ctx.plan else None, expected, (stage, status)
             )
+            if expected:
+                iteration = 4 if status == "rejected" else 3
+                self.assertEqual(ctx.plan, {"stage": expected, "iteration": iteration})
+        self.assertFalse(list(store.path.glob("*.prompt.md")))
+        log = (store.path / "chain.log").read_text()
+        self.assertNotIn(".prompt.md", log)
+        self.assertNotIn(".stdout.log", log)
         self.assertEqual(legacy_counter.read_text(), "12\n")
         tree = ast.parse((KIT / ".aef/checks/workflow_runtime.py").read_text())
         # The runtime must not introduce a stage-pair dispatch table alongside route.
@@ -1993,10 +2019,32 @@ class Recovery(unittest.TestCase):
             for kind in ("package-consumed", "execution-completed"):
                 self.assertEqual(len(events(self.store, kind)), 1)
             self.assertEqual((self.store.path / "chain.log").read_text().count("CRITIC-ROUND"), 1)
+            self.assertEqual(result["pending_plan"], {"stage": "producer", "iteration": 1})
+            self.assertFalse(list(self.store.path.glob("*.prompt.md")))
         self.fixture()
         self.step("observed", 74)
         next(self.store.path.rglob("own-check.log")).unlink()
         self.assertEqual(self.step()["state"], "blocked")
+
+    def test_revision_iteration_after_restart(self):
+        """A rejected review advances the producer exactly once, even across recovery."""
+        def two_rounds(f):
+            env = f.root / ".aef/policies/chain.env"
+            put(env, env.read_text() + 'CHAIN_MAX_ITER="2"\n')
+
+        self.fixture("reviewer", setup=two_rounds)
+        self.step("refused", 74)
+        self.step("package-consumed", 74)
+        restored = self.step()
+        self.assertEqual(restored["pending_plan"]["iteration"], 2)
+        self.assertEqual(restored["next_action"], "producer")
+        self.assertEqual(self.step()["next_action"], "reviewer")
+        self.step("refused", 74)
+        stopped = self.step()
+        self.assertEqual(stopped["reason"], "ESCALATE")
+        self.assertIsNone(stopped["pending_plan"])
+        self.assertEqual(self.calls().count("reviewer"), 2)
+        self.assertEqual(self.calls().count("producer"), 1)
 
     def test_recovery_check_interruption(self):
         for point, repeat, inactive in (("check", True, False), ("checks-completed", False, False),

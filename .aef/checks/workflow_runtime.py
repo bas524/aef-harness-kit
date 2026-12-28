@@ -1020,8 +1020,6 @@ class Runtime:
             ctx.plan = None
             outcome = reason = "conflicting route outcomes"
         new_log = (draft / "chain.log").read_text()[len(before_log):].replace(str(draft), str(s.path))
-        if ctx.plan and "prompt" in ctx.plan:
-            ctx.plan["prompt"] = str(s.path / Path(ctx.plan["prompt"]).name)
         state.update(
             last_receipt=receipt["event_hash"],
             pending_plan=ctx.plan,
