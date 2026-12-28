@@ -391,6 +391,12 @@ class Runtime:
         if state["state"] not in ("waiting", "interrupted") and state.get("decision_action"):
             state["decision_action"] = None
 
+        # Older stops offered resume even though there was no step to resume.
+        # Interrupted executions are reconciled separately using the receipt.
+        if (state["state"] == "waiting" and state.get("decision_action") == "resume"
+                and state.get("pending_plan") is None):
+            state["decision_action"] = None
+
         # A receipt is durable before the supervisor saves the state transition.
         if state.get("execution_id"):
             for item in reversed(events):
@@ -716,7 +722,13 @@ class Runtime:
             visible = self.status(change)
             if visible["state"] not in ("waiting", "interrupted"):
                 raise ValueError("not waiting for a fresh decision")
-            action = visible.get("decision_action") or "resume"
+            action = visible.get("decision_action")
+            if not action:
+                if visible["state"] == "interrupted":
+                    raise ValueError(
+                        "unresolved execution outcome, automatic repetition forbidden"
+                    )
+                raise ValueError("not waiting for a fresh decision")
             self._decision(s, c, state, decision_id, action)
             if action in ("architecture", "resume"):
                 state.setdefault("permissions", []).append(decision_id)
@@ -1088,7 +1100,7 @@ class Runtime:
                 next_action="revise-contract",
             )
         elif outcome in ("ESCALATED", "CRITIC", "CRITIC-LIMIT", "ESCALATE", "CEILING"):
-            state.update(state="waiting", reason=reason, decision_action="resume")
+            state.update(state="waiting", reason=reason, decision_action=None)
         else:
             state.update(
                 state="blocked",
@@ -1158,7 +1170,7 @@ class Runtime:
                     reason="dispatch ceiling",
                     next_action=None,
                     pending_plan=None,
-                    decision_action="resume",
+                    decision_action=None,
                 )
                 return self._save(s, state)
             if stage == "critic":
@@ -1180,7 +1192,7 @@ class Runtime:
                         reason="critic ceiling",
                         next_action=None,
                         pending_plan=None,
-                        decision_action="resume",
+                        decision_action=None,
                     )
                     return self._save(s, state)
             if stage != "critic":
