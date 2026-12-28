@@ -1769,8 +1769,8 @@ def recovery_worker(folder, point):
             elif point == "pause-blank":
                 packet["question"] = " \t\n"
             result["stdout"] = json.dumps(packet)
-        if point == "failed":
-            result["exit_code"] = 1
+        if point in ("failed", "launch-failed"):
+            result["exit_code"] = 127 if point == "launch-failed" else 1
         put(base / "response", json.dumps(dict(result, execution_id=request["execution_id"],
                                                 request_hash=runtime.digest(request))))
         stop("observed")
@@ -2136,11 +2136,11 @@ class Recovery(unittest.TestCase):
                 + 'CHAIN_MAX_ITER="1"\n')
 
         cases = (
-            ("producer", {"status": "escalated"}, None, "ESCALATED", "resume"),
-            ("reviewer", {"status": "rejected"}, limits, "ESCALATE", "resume"),
-            ("critic", {"verdict": "critical"}, None, "CRITIC verdict=critical", "resume"),
-            ("critic", {"verdict": "needs-work"}, None, "CRITIC verdict=needs-work", "resume"),
-            ("critic", {"verdict": "clean", "questions": [{}]}, limits, "CRITIC-LIMIT", "resume"),
+            ("producer", {"status": "escalated"}, None, "ESCALATED", None),
+            ("reviewer", {"status": "rejected"}, limits, "ESCALATE", None),
+            ("critic", {"verdict": "critical"}, None, "CRITIC verdict=critical", None),
+            ("critic", {"verdict": "needs-work"}, None, "CRITIC verdict=needs-work", None),
+            ("critic", {"verdict": "clean", "questions": [{}]}, limits, "CRITIC-LIMIT", None),
             ("producer", {"status": "unknown"}, None, "UNKNOWN-STATUS", None),
             ("critic", {}, None, "DISPUTE-MISSING", None),
             ("reviewer", {}, Fixture.make_partial, "PARTIAL-COMPLETE", None),
@@ -2175,11 +2175,76 @@ class Recovery(unittest.TestCase):
                 self.assertEqual(current["state"], "blocked" if blocked else "waiting")
                 self.assertEqual(current.get("decision_card", {}).get("action"), action)
                 self.assertEqual(current["next_action"], "revise-contract" if reason == "PARTIAL-COMPLETE" else None)
-                if blocked:
-                    with self.assertRaisesRegex(ValueError, "no fresh pending human decision"):
-                        self.e.record_decision(self.f.change, "fixture-message")
-                    with self.assertRaisesRegex(ValueError, "not waiting for a fresh decision"):
-                        self.e.resume(self.f.change, "unused")
+                self.assertEqual(saved.get("decision_action"), action)
+                if action is None:
+                    self.assert_no_decision(current)
+
+    def assert_no_decision(self, current):
+        before = self.store.events()
+        self.assertIsNone(current.get("decision_action"))
+        self.assertNotIn("decision_card", current)
+        with patch("workflow_adapters.adapter_call") as resolve:
+            with self.assertRaisesRegex(ValueError, "no fresh pending human decision"):
+                self.e.record_decision(self.f.change, "fixture-message")
+            resolve.assert_not_called()
+        with self.assertRaises(ValueError):
+            self.e.resume(self.f.change, "unused")
+        self.assertEqual(self.store.events(), before)
+
+    def test_no_resume_at_ceilings(self):
+        for reason in ("dispatch ceiling", "critic ceiling"):
+            with self.subTest(reason=reason):
+                if reason == "dispatch ceiling":
+                    self.fixture("producer", limit=2)
+                    self.step("execution-completed", 74)
+                    self.assertEqual(self.step()["next_action"], "reviewer")
+                else:
+                    self.fixture()
+                    put(self.store.path / "chain.log", "".join(
+                        "2026-01-01T00:00:00Z | CRITIC-ROUND "
+                        + json.dumps({"round": n, "digest": str(n)}) + "\n"
+                        for n in range(1, 6)))
+                calls = self.calls()
+                stopped = self.step()
+                self.assertEqual((stopped["state"], stopped["reason"]), ("waiting", reason))
+                self.assertIsNone(stopped["pending_plan"])
+                self.assertIsNone(stopped["next_action"])
+                self.assertIsNone(stopped.get("decision_action"))
+                self.assert_no_decision(self.step("status"))
+                self.assertEqual(self.step(), stopped)
+                self.assertEqual(self.calls(), calls)
+
+    def test_legacy_resume_without_plan(self):
+        self.fixture("producer")
+        state = self.e._state(self.store)
+        state.update(state="waiting", reason="ESCALATED", pending_plan=None,
+                     next_action=None, decision_action="resume")
+        self.e._save(self.store, state)
+        card = self.e._card(self.f.load(), state, "resume")
+        record = dict(provenance="user", role="user", author_id="owner",
+                      transport_id="fixture", decision="approve", text="Continue",
+                      revision="1", record_id="old-resume", card=card)
+        old = self.store.observe("owner-decision", {"card": card, "record": record})
+        before = self.store.events()
+        current = self.step("status")
+        self.assertEqual((current["state"], current["reason"]), ("waiting", "ESCALATED"))
+        self.assert_no_decision(current)
+        with self.assertRaisesRegex(ValueError, "not waiting for a fresh decision"):
+            self.e.resume(self.f.change, old["event_hash"])
+        self.assertEqual(self.step(), current)
+        self.assertEqual(self.store.events(), before)
+        self.assertEqual(self.calls(), [])
+
+    def test_retry_after_failed_launch(self):
+        self.fixture("producer")
+        failure = self.step("launch-failed")
+        self.assertEqual((failure["state"], failure["reason"]), ("waiting", "launch-failed"))
+        self.assertEqual(self.step("status")["decision_card"]["action"], "resume")
+        self.actor.approve("resume")
+        ready = self.step("status")
+        self.assertEqual((ready["state"], ready["next_action"]), ("ready", "producer"))
+        self.assertIsNone(ready["decision_action"])
+        self.assertEqual(self.calls(), ["producer"])
 
     def test_unknown_route_outcome_cannot_dispatch(self):
         import route
