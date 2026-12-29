@@ -34,6 +34,7 @@ from workflow_journal import (
 from workflow_policy import validate_decision, evaluate_gate
 
 ROLES = tuple(route.ROLE_FILES)
+R1_CONFIRM = "R1 step confirmation required"
 READONLY = {"critic", "reviewer", "nfr", "conformance", "security", "explainer"}
 
 
@@ -444,6 +445,39 @@ class Runtime:
         question = package.get("question")
         return dict(state, question=question if isinstance(question, str) and question.strip() else None)
 
+    def _ceiling(self, store, state):
+        if state["role_launches"] >= int(self.cfg.get("CHAIN_MAX_DISPATCH") or "12"):
+            return "dispatch ceiling"
+        if state["pending_plan"]["stage"] == "critic":
+            path = store.path / "chain.log"
+            log = path.read_text() if path.exists() else ""
+            rounds = [
+                json.loads(line.split(" | CRITIC-ROUND ", 1)[1])["round"]
+                for kind, line in route.journal_events(log)
+                if kind == "CRITIC-ROUND"
+            ]
+            if max([0, *rounds]) >= int(self.cfg.get("CHAIN_MAX_CRITIC_ROUNDS") or "5"):
+                return "critic ceiling"
+        return None
+
+    def _r1_view(self, c, state, history):
+        """A consumed decision authorizes just the displayed batch, even after restart."""
+        ceiling = self._ceiling(self.store(c.path), state)
+        if ceiling:
+            return dict(state, state="waiting", reason=ceiling, next_action=None,
+                        pending_plan=None, decision_action=None)
+        pending = dict(state, state="waiting", reason=R1_CONFIRM, next_action=None,
+                       decision_action="resume")
+        card = self._card(c, pending, "resume")
+        permissions = state.get("permissions")
+        if permissions:
+            decision = next((e for e in reversed(history)
+                             if e["kind"] == "owner-decision" and e["hash"] == permissions[-1]), None)
+            if decision and decision["data"]["card"] == card:
+                validate_decision(decision["data"]["record"], card, self.config["authorities"])
+                return state
+        return dict(pending, decision_card=card)
+
     def status(self, change, *, retry_recovery=False):
         s = self.store(change)
         with s.lock():
@@ -502,6 +536,8 @@ class Runtime:
                     reason="contract or installation changed",
                     next_action="critic",
                 )
+            if c.fields["Autonomy Level"] == "R1" and _ready_role(state):
+                return self._r1_view(c, state, history)
             if state["state"] == "running":
                 try:
                     os.kill(state["supervisor_pid"], 0)
@@ -641,7 +677,7 @@ class Runtime:
             for source in c.sources:
                 originals["source/" + source["ref"]] = documents[source["pinned"]]
             s.observe("prepared", inputs, originals)
-            return self._save(
+            prepared = self._save(
                 s,
                 {
                     "state": "ready",
@@ -660,6 +696,7 @@ class Runtime:
                     "pending_plan": {"stage": "critic", "iteration": 1},
                 },
             )
+            return self.status(change) if c.fields["Autonomy Level"] == "R1" else prepared
 
     def _card(self, c, state, action):
         # Human acceptance includes exact results, code and explanation, not only the planned contract.
@@ -680,12 +717,25 @@ class Runtime:
                     "checks": self.check_results(c, state)["receipts"],
                 },
             )
-        return {
+        card = {
             "owner_id": c.fields["Owner"],
             "action": action,
             "scope": [r["id"] for r in c.requirements],
-            "subject_hash": digest(subject),
         }
+        if action == "resume" and state["reason"] == R1_CONFIRM:
+            role = state["pending_plan"]["stage"]
+            card["r1_step"] = {
+                "role": role,
+                "iteration": state["pending_plan"]["iteration"],
+                "launch": state["role_launches"] + 1,
+                "profile": state["profile"],
+                "write_files": state["target_files"] if role == "producer" else [],
+                "verify_missing": role == "reviewer",
+            }
+            subject.update(r1_step=card["r1_step"], plan=state["pending_plan"],
+                           prepared=self.store(c.path).latest("prepared")["hash"])
+        card["subject_hash"] = digest(subject)
+        return card
 
     def record_decision(self, change, source):
         s = self.store(change)
@@ -781,7 +831,7 @@ class Runtime:
                         "decision-consumed",
                         {"id": decision_id, "action": "resume", "state": state},
                     )
-                    return state
+                    return self.status(change) if c.fields["Autonomy Level"] == "R1" else state
                 package = admission._json(s.blob(event["blobs"]["stdout"]).decode())
                 result = self.receive(
                     change,
@@ -792,7 +842,7 @@ class Runtime:
                     "decision-consumed",
                     {"id": decision_id, "action": "resume", "state": result},
                 )
-                return result
+                return self.status(change) if c.fields["Autonomy Level"] == "R1" else result
             if state.get("reason") == "PARTIAL-COMPLETE":
                 raise ValueError(
                     "partial completion requires a new full contract and critique"
@@ -816,7 +866,7 @@ class Runtime:
                 "decision-consumed",
                 {"id": decision_id, "action": action, "state": state},
             )
-            return dict(state)
+            return self.status(change) if c.fields["Autonomy Level"] == "R1" else dict(state)
 
     def check_observed_scope(self, ctx):
         if ctx.native_receipt is None:
@@ -973,6 +1023,8 @@ class Runtime:
             store.publish(pending, c.path)
         else:
             state = self.receive(change, package, {"event_hash": event["hash"], "blobs": event["blobs"]})
+        if c.fields["Autonomy Level"] == "R1":
+            return self.status(change)
         return self._pause_view(state, package)
 
     def _validate_observation(self, store, event, package, c, state):
@@ -1204,39 +1256,13 @@ class Runtime:
                 return self.archive(change)
             if stage not in ROLES:
                 raise ValueError("unknown route plan")
-            if state["role_launches"] >= int(
-                self.cfg.get("CHAIN_MAX_DISPATCH") or "12"
-            ):
-                state.update(
-                    state="waiting",
-                    reason="dispatch ceiling",
-                    next_action=None,
-                    pending_plan=None,
-                    decision_action=None,
-                )
+            if state["state"] != "ready":
+                return state
+            ceiling = self._ceiling(s, state)
+            if ceiling:
+                state.update(state="waiting", reason=ceiling, next_action=None,
+                             pending_plan=None, decision_action=None)
                 return save_stop(state)
-            if stage == "critic":
-                log = (
-                    (s.path / "chain.log").read_text()
-                    if (s.path / "chain.log").exists()
-                    else ""
-                )
-                rounds = [
-                    json.loads(line.split(" | CRITIC-ROUND ", 1)[1])["round"]
-                    for kind, line in route.journal_events(log)
-                    if kind == "CRITIC-ROUND"
-                ]
-                if max([0, *rounds]) >= int(
-                    self.cfg.get("CHAIN_MAX_CRITIC_ROUNDS") or "5"
-                ):
-                    state.update(
-                        state="waiting",
-                        reason="critic ceiling",
-                        next_action=None,
-                        pending_plan=None,
-                        decision_action=None,
-                    )
-                    return save_stop(state)
             if stage != "critic":
                 ctx = route.Context(str(self.root), dict(self.cfg), dict(self.env))
                 ctx.native_contract = c
@@ -1366,7 +1392,7 @@ class Runtime:
             result = {"exit_code": None, "stdout": "", "stderr": str(exc)}
         except (ValueError, OSError) as exc:
             result = {"exit_code": 127, "stdout": "", "stderr": str(exc)}
-        if cursor is None:
+        if cursor is None and c.fields["Autonomy Level"] != "R1":
             return self._finish_execution(change, result)
 
         # Only the publication and its snapshot share this lock. A second
@@ -1374,7 +1400,7 @@ class Runtime:
         with s.lock():
             self._finish_execution(change, result)
             snapshot = self.status(change)
-            if (_ready_role(snapshot) and snapshot.get("execution_id") == eid
+            if (cursor is not None and _ready_role(snapshot) and snapshot.get("execution_id") == eid
                     and snapshot["role_launches"] == current["role_launches"] + 1):
                 consumed = s.latest("package-consumed")
                 if consumed and consumed["data"]["execution_id"] == eid:

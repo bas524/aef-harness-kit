@@ -46,9 +46,10 @@ In the native profile with `WORKFLOW_CONFIG` filled in, `aef.py` executes repeat
 
 ## Autonomy levels (Standards 14 and 21)
 
-- Default **R2** means work on an isolated branch or working copy with a human accepting the result.
-- **R1** requires confirmation for each action in `<R1_ACTIONS>`.
-- The blocking gate applies only at the irreversible boundary, the merge to the main branch.
+- At **R2**, the agent works in isolation and a human accepts the result.
+- At **R1**, a human must approve each action or explicitly scoped batch in advance. This project requires R1 for `<R1_ACTIONS>`.
+- Assess the consequences of each action. A merge into the main branch alone does not determine reversibility. Switch to R1 and obtain a human decision before any irreversible action. A known critical error rules out that action.
+- If a mandatory check fails, stop the transition at any stage. Decisions reserved for humans under Standard 4 stay with them at every autonomy level.
 
 ## Sources of instructions (Standard 23)
 

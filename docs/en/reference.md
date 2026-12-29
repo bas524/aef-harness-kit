@@ -135,6 +135,8 @@ The `verify <change>`, `archive`, `audit` and `doctor` commands do not call a mo
 
 Prepare the change with `aef next "$CHANGE" --profile product --target-file "$TARGET"`. If the critic clears it and the Owner approves the architecture, record the original decision with `aef record-decision "$CHANGE" --source "$SOURCE"`. Pass the returned ID to `aef resume "$CHANGE" --decision "$DECISION_ID"`.
 
+At **R1**, the first `next` asks for permission to run the critic. Before each role launch, read `decision_card.r1_step` in `status`. Check the role, iteration and writable files. The reviewer step includes outstanding mandatory checks. After a human approves this step, use `record-decision` and `resume`, then `next` or `run`. Approval covers one launch. Architecture approval and acceptance remain separate decisions.
+
 When the next action is a ready role, use `aef run "$CHANGE"`. The command reuses the profile and file scope. It returns one `status` snapshot. A normal pass stops at `decision_action=accept`. Read the card before recording a new decision. Recovery from `interrupted` requires a separate `next`. Archiving requires a separate `archive`. If another client advances the journal between stages, inspect the returned status before continuing. Finish active changes on the previous installation before switching controllers.
 
 - Exit 0 means a status was returned, even for `blocked`.
