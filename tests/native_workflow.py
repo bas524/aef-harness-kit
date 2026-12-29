@@ -1917,6 +1917,91 @@ class Recovery(unittest.TestCase):
         path = self.base / "calls"
         return path.read_text().splitlines() if path.exists() else []
 
+    @staticmethod
+    def r1(f):
+        f.tasks.write_text(f.tasks.read_text().replace("## Autonomy Level\nR2\n",
+                                                       "## Autonomy Level\nR1\n"))
+
+    def test_r1_first_next(self):
+        with tempfile.TemporaryDirectory() as folder:
+            f = Fixture(folder)
+            self.r1(f)
+            e = f.engine()
+            with patch.object(e, "doctor", return_value={"active": True}), \
+                    patch("workflow_runtime.run_protected", side_effect=SyntheticExecution(f, e).run) as launch:
+                status = e.next(f.change, target_files=["src/feature.py"])
+                launch.assert_not_called()
+                self.assertEqual(status["decision_card"]["r1_step"]["role"], "critic")
+                self.assertEqual(status, e.status(f.change))
+
+    def test_r1_restart(self):
+        self.fixture(setup=self.r1)
+        change = self.f.change
+        roles = ["critic", "producer", "reviewer", "docwriter", "explainer"]
+        self.assertEqual(self.step("status")["state"], "waiting")
+        for index, role in enumerate(roles):
+            with self.subTest(role=role):
+                waiting = self.step("status")
+                self.assertEqual((waiting["state"], waiting["decision_action"]), ("waiting", "resume"))
+                card = waiting["decision_card"]
+                step = card["r1_step"]
+                self.assertEqual(step["role"], role)
+                self.assertEqual(step["write_files"], waiting["target_files"] if role == "producer" else [])
+                self.assertEqual(step["verify_missing"], role == "reviewer")
+                self.assertEqual(self.step("run:next"), waiting)
+                self.assertEqual(self.step(), waiting)
+                self.assertEqual(len(events(self.store, "execution-started")), index)
+                decision = self.actor.approve("resume", record_only=True)
+                self.assertEqual(self.step("status")["decision_card"], card)
+                self.e.resume(change, decision)
+                self.assertEqual(self.step("status")["next_action"], role)
+                result = self.step("run:next" if index % 2 else "next")
+                self.assertEqual(result, self.step("status"))
+                self.assertEqual(result["state"], "waiting")
+                self.assertEqual(result["role_launches"], index + 1)
+                self.e.resume(change, decision)
+                if role == "critic":
+                    self.assertEqual(result["decision_action"], "architecture")
+                    self.actor.approve("architecture")
+        self.assertEqual(result["decision_action"], "accept")
+        self.assertEqual([call for call in self.calls() if call in roles], roles)
+
+    def test_r1_changed_input(self):
+        self.fixture(setup=self.r1)
+        first = self.step("status")
+        self.assertEqual(first["state"], "waiting")
+        decision = self.actor.approve("resume", record_only=True)
+        self.e.resume(self.f.change, decision)
+        put(self.f.root / "src/old.py", "LEGACY = 2")
+        new = self.step("run:next")
+        self.assertEqual(new["state"], "waiting")
+        self.assertNotEqual(first["decision_card"], new["decision_card"])
+        self.assertEqual(self.step(), new)
+        self.assertFalse(self.calls())
+
+    def test_r1_recover_critic(self):
+        self.fixture(setup=self.r1)
+        self.assertEqual(self.step("status")["state"], "waiting")
+        self.actor.approve("resume")
+        put(self.base / "approval", json.dumps(self.store.latest("owner-decision")["data"]["record"]))
+        self.step("execution-completed", 74)
+        self.assertEqual(self.step("run:next")["state"], "interrupted")
+        self.assertEqual(self.step()["decision_action"], "architecture")
+        self.actor.approve("architecture")
+        self.assertEqual(self.step()["decision_card"]["r1_step"]["role"], "producer")
+        self.assertEqual(self.calls(), ["critic"])
+
+    def test_r1_limit(self):
+        self.fixture(setup=self.r1, limit=1)
+        self.assertEqual(self.step("status")["state"], "waiting")
+        self.actor.approve("resume")
+        self.step()
+        self.actor.approve("architecture")
+        stopped = self.step("run:next")
+        self.assertEqual(stopped["reason"], "dispatch ceiling")
+        self.assertFalse(stopped.get("decision_action"))
+        self.assertEqual(self.calls(), ["critic"])
+
     def test_run_routes_and_limits(self):
         """RUN-1: pass through exactly the same role plans, including rework."""
         for profile in ("product", "harness", "research"):
