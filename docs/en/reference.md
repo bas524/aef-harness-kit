@@ -121,6 +121,7 @@ Run the pinned copy of `aef.py` with `--root <worktree>` and one of these subcom
 |---|---|
 | `status <change>` | Shows the state, reason for stopping and pending decision card. |
 | `next <change> --target-file <file>` | Sets the initial scope and runs one permitted stage. Later invocations reuse the scope. Repeating the command while execution or a human decision is pending does not launch another model. |
+| `run <change>` | Runs ready roles in a prepared change until the first stop. |
 | `record-decision <change> --source <reference>` | Verifies the original human record. An agent’s paraphrase or submitted JSON cannot replace it. |
 | `resume <change> --decision <ID>` | Resumes work using the verified decision. |
 | `verify <change>` | Runs mechanical checks. If reviewed code changes, sends the task back for independent review. |
@@ -129,6 +130,17 @@ Run the pinned copy of `aef.py` with `--root <worktree>` and one of these subcom
 | `doctor` | Reports missing installation prerequisites. |
 
 The `verify <change>`, `archive`, `audit` and `doctor` commands do not call a model. The separate installation check, `verify --installation --profile`, may call models.
+
+### Running up to the next decision
+
+Prepare the change with `aef next "$CHANGE" --profile product --target-file "$TARGET"`. If the critic clears it and the Owner approves the architecture, record the original decision with `aef record-decision "$CHANGE" --source "$SOURCE"`. Pass the returned ID to `aef resume "$CHANGE" --decision "$DECISION_ID"`.
+
+When the next action is a ready role, use `aef run "$CHANGE"`. The command reuses the profile and file scope. It returns one `status` snapshot. A normal pass stops at `decision_action=accept`. Read the card before recording a new decision. Recovery from `interrupted` requires a separate `next`. Archiving requires a separate `archive`. If another client advances the journal between stages, inspect the returned status before continuing. Finish active changes on the previous installation before switching controllers.
+
+- Exit 0 means a status was returned, even for `blocked`.
+- Exit 1 reports a read or validation error with `state=blocked` and `reason`.
+- Both return one JSON object. Place `--root DIR` and `--json` before `run`. The latter selects compact output.
+- Exit 2 indicates invalid arguments. Supply the change path only. `--profile` and `--target-file` belong to the initial `next`.
 
 ### Recovery after an interruption
 

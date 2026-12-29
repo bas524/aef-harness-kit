@@ -1,5 +1,6 @@
 """One protected executor around route, with locally computed state (NW-3…15)."""
 
+from dataclasses import dataclass
 import json
 import os
 import platform
@@ -34,6 +35,28 @@ from workflow_policy import validate_decision, evaluate_gate
 
 ROLES = tuple(route.ROLE_FILES)
 READONLY = {"critic", "reviewer", "nfr", "conformance", "security", "explainer"}
+
+
+@dataclass
+class _RunCursor:
+    # Advanced only while publishing a confirmed step of this invocation.
+    position: int | None = None
+
+
+def _journal_position(store):
+    path = store.path / "events.jsonl"
+    return path.stat().st_size if path.exists() else 0
+
+
+def _ready_role(status):
+    if status["state"] != "ready" or status.get("decision_action"):
+        return False
+    plan = status.get("pending_plan")
+    stage = plan.get("stage") if isinstance(plan, dict) else None
+    if (not status.get("task") or stage != status.get("next_action")
+            or stage not in (*ROLES, "archive")):
+        raise ValueError("inconsistent or unknown ready plan")
+    return stage != "archive"
 
 
 def failure_class(*, exit_code, package, rate_limited=False):
@@ -1122,16 +1145,35 @@ class Runtime:
         s.publish(s.latest("package-consumed"), c.path)
         return dict(state)
 
+    def run(self, change):
+        """Advance a prepared change until the first stop or loss of continuity."""
+        cursor = _RunCursor()
+        while True:
+            before = cursor.position
+            current = self._step(change, cursor=cursor)
+            if cursor.position == before:
+                return current
+
     def next(self, change, *, profile="product", target_files=None):
+        return self._step(change, profile=profile, target_files=target_files)
+
+    def _step(self, change, *, profile="product", target_files=None, cursor=None):
         s = self.store(change)
-        # A caller already waiting for the same publication must not dispatch
-        # the next role when it eventually obtains the lock.
-        log = s.path / "events.jsonl"
-        seen = log.stat().st_size if log.exists() else 0
+        def save_stop(state):
+            saved = self._save(s, state)
+            return self.status(change) if cursor is not None else saved
+
+        # Observe before waiting for the lock. Between steps use the position
+        # captured by this run, never a fresh one that might include another client.
+        seen = cursor.position if cursor is not None else None
+        if seen is None:
+            seen = _journal_position(s)
         with s.lock():
-            current = self.status(change, retry_recovery=True)
-            if (log.stat().st_size if log.exists() else 0) != seen:
+            if _journal_position(s) != seen:
                 return self.status(change)
+            current = self.status(change, retry_recovery=cursor is None)
+            if cursor is not None and not _ready_role(current):
+                return current
             selected = (
                 current.get("profile", profile)
                 if self._state(s).get("task")
@@ -1172,7 +1214,7 @@ class Runtime:
                     pending_plan=None,
                     decision_action=None,
                 )
-                return self._save(s, state)
+                return save_stop(state)
             if stage == "critic":
                 log = (
                     (s.path / "chain.log").read_text()
@@ -1194,7 +1236,7 @@ class Runtime:
                         pending_plan=None,
                         decision_action=None,
                     )
-                    return self._save(s, state)
+                    return save_stop(state)
             if stage != "critic":
                 ctx = route.Context(str(self.root), dict(self.cfg), dict(self.env))
                 ctx.native_contract = c
@@ -1214,7 +1256,7 @@ class Runtime:
                         reason=problem,
                         next_action=None,
                     )
-                    return self._save(s, state)
+                    return save_stop(state)
             key = stage.upper()
             model = self.cfg.get("MODEL_" + key, "")
             wrapper = self.cfg.get("WRAPPER_" + key, "")
@@ -1324,7 +1366,20 @@ class Runtime:
             result = {"exit_code": None, "stdout": "", "stderr": str(exc)}
         except (ValueError, OSError) as exc:
             result = {"exit_code": 127, "stdout": "", "stderr": str(exc)}
-        return self._finish_execution(change, result)
+        if cursor is None:
+            return self._finish_execution(change, result)
+
+        # Only the publication and its snapshot share this lock. A second
+        # caller can still observe running while the external role executes.
+        with s.lock():
+            self._finish_execution(change, result)
+            snapshot = self.status(change)
+            if (_ready_role(snapshot) and snapshot.get("execution_id") == eid
+                    and snapshot["role_launches"] == current["role_launches"] + 1):
+                consumed = s.latest("package-consumed")
+                if consumed and consumed["data"]["execution_id"] == eid:
+                    cursor.position = _journal_position(s)
+            return snapshot
 
     def _finish_execution(self, change, result, *, reconciled=False):
         s = self.store(change)
