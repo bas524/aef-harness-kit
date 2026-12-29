@@ -17,6 +17,7 @@ def main(argv=None):
     for name in (
         "status",
         "next",
+        "run",
         "record-decision",
         "resume",
         "verify",

@@ -347,7 +347,7 @@ class SyntheticExecution:
             self.change_before_result(role)
         return {"exit_code": 0, "stdout": json.dumps(package), "stderr": ""}
 
-    def approve(self, action):
+    def approve(self, action, *, record_only=False):
         state = self.e.status(self.f.change)
         card = state["decision_card"]
         if card["action"] != action:
@@ -367,7 +367,7 @@ class SyntheticExecution:
             decision = self.e.record_decision(self.f.change, "fixture-message")[
                 "decision_id"
             ]
-        return self.e.resume(self.f.change, decision)
+        return decision if record_only else self.e.resume(self.f.change, decision)
 
 
 class NativeWorkflow(unittest.TestCase):
@@ -1689,6 +1689,8 @@ def recovery_worker(folder, point):
     e = f.engine()
     s = e.store(f.change)
     actor = SyntheticExecution(f, e)
+    grouped = point.startswith("run:")
+    point = point.removeprefix("run:")
     scenario = base / "stop-case.json"
     if scenario.exists():
         # The controller must already know the outcome when a diagnostic is appended.
@@ -1739,7 +1741,7 @@ def recovery_worker(folder, point):
             if label == "print(2)":
                 stop("check")
             return actor.run(config, command, request, **kw)
-        if point == "live":
+        if point == "live" and (not grouped or label == "producer"):
             put(base / "pending", "1")
             while not (base / "release").exists():
                 time.sleep(.02)
@@ -1758,6 +1760,10 @@ def recovery_worker(folder, point):
         if scenario.exists():
             packet = json.loads(result["stdout"])
             packet.update(json.loads(scenario.read_text()))
+            result["stdout"] = json.dumps(packet)
+        if point == "pause-handoff":
+            packet = json.loads(result["stdout"])
+            packet.update(status="paused", question=PAUSE_QUESTION)
             result["stdout"] = json.dumps(packet)
         if point in ("refused", "paused", "pause-again", "pause-blank", "pause-missing"):
             packet = json.loads(result["stdout"])
@@ -1809,11 +1815,31 @@ def recovery_worker(folder, point):
                 put(base / ("competing-" + str(os.getpid())), "waiting for task lock")
                 return lock()
             s.lock = competing_lock
-        if point in ("write", "refused", "paused", "waiver-ready"):
+        if point in ("between", "handoff", "pause-handoff"):
+            # Suspend *after* releasing the outer lock for the first publication.
+            from contextlib import contextmanager
+            lock = s.lock
+            publications = len(events(s, "publication-completed"))
+
+            @contextmanager
+            def pause_at_boundary():
+                with lock():
+                    yield s
+                if not s._depth and len(events(s, "publication-completed")) > publications:
+                    stop("between")
+                    put(base / "pending", "1")
+                    while not (base / "release").exists():
+                        time.sleep(.02)
+
+            s.lock = pause_at_boundary
+        if not grouped and point in ("write", "refused", "paused", "waiver-ready"):
             def crash(*args, **kwargs):
                 os._exit(74)
             e.receive = crash
-        result = e.status(f.change) if point == "status" else e.next(f.change)
+        if grouped:
+            result = e.run(f.change)
+        else:
+            result = e.status(f.change) if point == "status" else e.next(f.change)
         print(json.dumps(result))
 
 
@@ -1890,6 +1916,221 @@ class Recovery(unittest.TestCase):
     def calls(self):
         path = self.base / "calls"
         return path.read_text().splitlines() if path.exists() else []
+
+    def test_run_routes_and_limits(self):
+        """RUN-1: pass through exactly the same role plans, including rework."""
+        for profile in ("product", "harness", "research"):
+            with self.subTest(profile=profile):
+                paths = []
+                for grouped in (False, True):
+                    self.fixture("producer", profile)
+                    with patch("workflow_runtime.run_protected", side_effect=self.actor.run):
+                        if grouped:
+                            result = self.e.run(self.f.change)
+                        else:
+                            for _ in range(4):
+                                self.e.next(self.f.change)
+                            result = self.e.status(self.f.change)
+                    self.assertEqual(result["decision_action"], "accept")
+                    self.assertEqual(result["role_launches"], 5)
+                    paths.append(self.actor.calls)
+                self.assertEqual(paths[0], paths[1])
+
+        def revisions(f):
+            path = f.root / ".aef/policies/chain.env"
+            put(path, path.read_text() + 'CHAIN_MAX_ITER="2"\n')
+
+        self.fixture("reviewer", setup=revisions)
+        def reject(config, command, request, **kwargs):
+            result = self.actor.run(config, command, request, **kwargs)
+            if request.get("role") == "reviewer":
+                result["stdout"] = json.dumps(dict(json.loads(result["stdout"]), status="rejected"))
+            return result
+
+        with patch("workflow_runtime.run_protected", side_effect=reject):
+            result = self.e.run(self.f.change)
+        self.assertEqual(result["reason"], "ESCALATE")
+        self.assertEqual(self.actor.calls[-3:], ["reviewer", "producer", "reviewer"])
+        retry = events(self.store, "execution-started")[-2]["data"]
+        self.assertEqual(retry["state"]["iteration"], 2)
+        self.assertIn("rejected_receipt", retry["repeat_reason"])
+        self.assert_run_idle()
+
+        self.fixture("producer", limit=2)
+        self.assertEqual(self.step("run:next")["reason"], "dispatch ceiling")
+        self.assertEqual(self.calls(), ["producer"])
+        self.assert_run_idle()
+        self.fixture()
+        put(self.store.path / "chain.log", "".join(
+            "2026-01-01T00:00:00Z | CRITIC-ROUND "
+            + json.dumps({"round": n, "digest": str(n)}) + "\n" for n in range(1, 6)))
+        self.assertEqual(self.step("run:next")["reason"], "critic ceiling")
+        self.assertFalse(self.calls())
+        self.assert_run_idle()
+
+    def assert_run_idle(self):
+        before = self.store.events()
+        expected = self.e.status(self.f.change)
+        for _ in range(2):
+            self.assertEqual(self.e.run(self.f.change), expected)
+        self.assertEqual(self.store.events(), before)
+
+    def test_run_stops(self):
+        """RUN-2: no implicit preparation, decisions, recovery or archive."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fresh = Fixture(tmp)
+            engine = fresh.engine()
+            with patch.object(engine, "doctor", return_value={"active": True}):
+                self.assertEqual(engine.run(fresh.change)["reason"], "not prepared")
+                self.assertFalse(engine.store(fresh.change).events())
+        self.fixture()
+        change = self.f.change
+        with patch.object(self.e, "doctor", return_value={"active": False}):
+            self.assert_run_idle()
+        with patch("workflow_runtime.run_protected", side_effect=self.actor.run):
+            result = self.e.run(change)
+            self.assertEqual(result, self.e.status(change))
+            self.assertEqual(result["decision_action"], "architecture")
+            self.assert_run_idle()
+            recorded = self.actor.approve("architecture", record_only=True)
+            self.assert_run_idle()
+            self.e.resume(change, recorded)
+            result = self.e.run(change)
+            self.assertEqual(result, self.e.status(change))
+            self.assertEqual(result["decision_card"]["action"], "accept")
+            self.assert_run_idle()
+            self.actor.approve("accept")
+            self.assertEqual(self.e.status(change)["next_action"], "archive")
+            self.assert_run_idle()
+            self.assertTrue(change.is_dir())
+            self.e.archive(change)
+            self.assert_run_idle()
+        for role, packet, reason in (
+                ("producer", {"status": "escalated"}, "ESCALATED"),
+                ("critic", {}, "DISPUTE-MISSING"),
+                ("reviewer", {}, "PARTIAL-COMPLETE")):
+            with self.subTest(reason=reason):
+                self.fixture(role, setup=Fixture.make_partial if role == "reviewer" else None)
+                if role == "critic":
+                    put(self.store.path / "chain.log", "2026-01-01T00:00:00Z | DISPUTE-OPENED "
+                        "spec=01-feature attempt=Q1-a1 question=Q1 source=AC-1 digest=missing\n")
+                put(self.base / "stop-case.json", json.dumps(packet))
+                result = self.step("run:next")
+                self.assertEqual(result["reason"], reason)
+                self.assertEqual(result, self.step("status"))
+                self.assert_run_idle()
+
+        self.fixture("producer")
+        pause = self.step("run:paused")
+        self.assertEqual(pause["question"], PAUSE_QUESTION)
+        self.assertEqual(pause, self.step("status"))
+        self.assert_run_idle()
+        self.assertEqual(self.calls(), ["producer"])
+
+    def test_run_cli(self):
+        """RUN-2: the same CLI handles compact JSON and indented responses."""
+        import contextlib
+        import io
+        import aef
+        from workflow_runtime import Runtime
+
+        self.fixture("producer")
+        root = self.f.root
+        change = str(self.f.change.relative_to(root))
+        cmd = [sys.executable, "-B", str(KIT / ".aef/checks/aef.py"), "--root", str(root)]
+        for args in ([], [change, "--profile", "product"], [change, "--target-file", "src/x"]):
+            proc = subprocess.run(cmd + ["run", *args], capture_output=True)
+            self.assertEqual(proc.returncode, 2)
+            self.assertFalse(proc.stdout)
+
+        def cli(change, code, expected="blocked"):
+            for flags in ([], ["--json"]):
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    self.assertEqual(aef.main(["--root", str(root), *flags, "run", change]), code)
+                result = json.loads(buf.getvalue())
+                self.assertEqual(result["state"], expected)
+                self.assertTrue(result["reason"])
+
+        cli(change, 0)  # Inactive installation.
+        with patch.object(Runtime, "doctor", return_value={"active": True}):
+            before = self.e.status(self.f.change)
+            for plan, action in ((None, "producer"), ({"stage": "producer"}, "reviewer"),
+                                 ({"stage": "missing"}, "missing")):
+                self.store.observe("state", dict(before, pending_plan=plan, next_action=action))
+                cli(change, 1)
+            (self.f.change / "proposal.md").unlink()
+            cli(change, 1)
+        self.assertEqual(len(events(self.store, "execution-started")), 1)
+
+        self.fixture("producer")
+        root = self.f.root
+        with patch.object(Runtime, "doctor", return_value={"active": True}), patch(
+                "workflow_runtime.run_protected", side_effect=self.actor.run):
+            cli(change, 0, "waiting")
+        self.assertEqual(self.actor.calls, ["critic", "producer", "reviewer", "docwriter", "explainer"])
+        self.assertEqual(self.e.status(self.f.change)["decision_action"], "accept")
+
+    def test_run_concurrency(self):
+        """RUN-3: deterministic contention during execution and at a boundary."""
+        import time
+        for point in ("live", "handoff", "pause-handoff"):
+            with self.subTest(point=point):
+                self.fixture("producer")
+                worker = self.spawn("run:" + point)
+                try:
+                    for _ in range(1000):
+                        if (self.base / "pending").exists() or worker.poll() is not None:
+                            break
+                        time.sleep(.02)
+                    self.assertTrue((self.base / "pending").exists())
+                    if point == "live":
+                        for operation in ("status", "run:next", "next"):
+                            self.assertEqual(self.step(operation)["state"], "running")
+                    elif point == "handoff":
+                        current = self.step()
+                        self.assertEqual(current["next_action"], "docwriter")
+                    else:
+                        current = self.step("status")
+                        self.actor.approve("resume")
+                finally:
+                    put(self.base / "release", "1")
+                    result = self.finish(worker)
+                if point == "live":
+                    self.assertEqual(result["decision_action"], "accept")
+                    self.assertEqual(self.calls(), ["producer", 'print("checked")', "reviewer", "docwriter", "explainer"])
+                elif point == "handoff":
+                    self.assertEqual(result, self.step("status"))
+                    self.assertEqual(self.calls(), ["producer", 'print("checked")', "reviewer"])
+                else:
+                    self.assertEqual(result, current)
+                    self.assertEqual(self.calls(), ["producer"])
+                    self.assertEqual(self.step("status")["state"], "ready")
+
+    def test_run_restart(self):
+        """RUN-3: real interpreter exits, no replay and no implicit publication."""
+        for point in ("execution-started", "execution-completed", "package-consumed", "between"):
+            with self.subTest(point=point):
+                self.fixture("producer")
+                self.step("run:" + point, 74)
+                before = self.store.events()
+                status = self.step("status")
+                if point != "between":
+                    self.assertEqual(status["state"], "interrupted")
+                    self.assertEqual(self.step("run:next"), status)
+                    self.assertEqual(self.step("status"), status)
+                    self.assertEqual(self.store.events(), before)
+                    if point == "execution-started":
+                        self.assertEqual(self.step("unknown")["state"], "interrupted")
+                        self.assertFalse(self.calls())
+                        continue
+                    self.assertEqual(self.step()["next_action"], "reviewer")
+                else:
+                    self.assertEqual(status["next_action"], "reviewer")
+                self.assertEqual(self.calls(), ["producer"])
+                self.assertEqual(self.step("run:next")["decision_action"], "accept")
+                self.assertEqual(self.calls(), ["producer", 'print("checked")', "reviewer", "docwriter", "explainer"])
+                self.assertEqual(len(events(self.store, "execution-started")), 5)
 
     def test_single_role_result(self):
         from itertools import product

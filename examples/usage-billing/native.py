@@ -38,7 +38,7 @@ if actual != 60:
 """
 
 
-def walkthrough(folder, lang="ru"):
+def walkthrough(folder, lang="ru", *, grouped=False):
     folder.mkdir()  # Refuse an existing directory, even if empty.
     f = Fixture(folder)
     put(
@@ -135,10 +135,16 @@ ID: REQ-1
     ):
         engine.next(f.change, target_files=["src/feature.py"])
         roles.approve("architecture")
-        for role in ("producer", "reviewer", "docwriter", "explainer"):
-            engine.next(f.change)
-            if roles.calls[-1] != role:
-                raise RuntimeError(f"Ожидалась роль {role}")
+        if grouped:
+            stop = engine.run(f.change)
+        else:
+            for role in ("producer", "reviewer", "docwriter", "explainer"):
+                engine.next(f.change)
+                if roles.calls[-1] != role:
+                    raise RuntimeError(f"Ожидалась роль {role}")
+            stop = engine.status(f.change)
+        if stop["state"] != "waiting" or stop["decision_card"]["action"] != "accept":
+            raise RuntimeError("Ожидалось решение о приёмке")
         engine.verify(f.change)
         roles.approve("accept")
         if engine.archive(f.change)["state"] != "complete":
