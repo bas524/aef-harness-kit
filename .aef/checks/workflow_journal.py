@@ -52,6 +52,91 @@ def encoded(value):
     ).encode()
 
 
+def measured_usage(start, result):
+    """An unknown outcome never releases a reservation, even on a launch error."""
+    if not isinstance(result, dict) or type(result.get("exit_code")) is not int:
+        return None
+    if any(result.get(k) != start[k] for k in ("execution_id", "request_hash")):
+        return None
+    usage = result.get("usage")
+    if not isinstance(usage, dict) or any(
+        type(usage.get(k)) is not int or usage[k] < 0 for k in ("time_ms", "input_tokens", "output_tokens")
+    ):
+        return None
+    return {"time_ms": usage["time_ms"], "tokens": usage["input_tokens"] + usage["output_tokens"]}
+
+
+def exceeds(start, usage):
+    return any(limit is not None and usage[k] > limit for k, limit in start["budget"].items())
+
+
+class Quota:
+    """Project the existing log under the change lock. No reset or separate counter file."""
+
+    def __init__(self, history):
+        self.pending = self.level = self.policy = self.subject = None
+        self.violation = self.legacy = False
+        self.spent = dict(time_ms=0, tokens=0)
+        self.limit = dict(time_ms=None, tokens=None)
+        completed = {}
+        for event in history:
+            kind, data = event["kind"], event["data"]
+            if kind == "prepared":
+                if "quotas" not in data:
+                    self.legacy = True
+                    continue
+                self.level = data["level"]
+                self.policy = data["quotas"]
+                self.subject = data["quota_subject"]
+                for k, value in self.policy[self.level].items():
+                    if value is not None:
+                        prior = self.limit[k]
+                        self.limit[k] = min(prior, value) if prior is not None else value
+            elif kind in ("execution-started", "verification-started") and self.policy:
+                if self.pending or data["execution_id"] in completed:
+                    self.violation = True
+                self.pending = data
+            elif kind in ("execution-completed", "verification", "verification-aborted") and self.policy:
+                eid = data.get("execution_id")
+                if eid in completed:
+                    if completed[eid] != data:
+                        self.violation = True
+                    continue
+                if not self.pending or eid != self.pending["execution_id"]:
+                    continue
+                usage = measured_usage(self.pending, data)
+                if usage is None:
+                    continue
+                self.violation |= exceeds(self.pending, usage)
+                for name, amount in usage.items():
+                    self.spent[name] += amount
+                completed[eid] = data
+                self.pending = None
+
+    def view(self):
+        reserved, available, exhausted = {}, {}, []
+        for key, limit in self.limit.items():
+            if limit is None:
+                reserved[key] = available[key] = None
+            else:
+                remaining = max(0, limit - self.spent[key])
+                reserved[key] = remaining if self.pending else 0
+                available[key] = remaining - reserved[key]
+                if not remaining:
+                    exhausted.append(key)
+        return dict(level=self.level, limit=self.limit, spent=self.spent, reserved=reserved,
+                    available=available, pending_id=self.pending and self.pending["execution_id"],
+                    exhausted=exhausted)
+
+    def budget(self, *, check=False):
+        if self.violation or self.legacy or not self.policy or self.pending:
+            raise ValueError("quota violation" if self.violation else "quota unresolved")
+        quota = self.view()
+        if quota["exhausted"]:
+            raise ValueError("quota exhausted")
+        return dict(quota["available"], tokens=0) if check else quota["available"]
+
+
 class Store:
     def __init__(self, root, base, change):
         self.root = Path(root).absolute()

@@ -16,6 +16,7 @@ import route
 from change_contract import digest, load_contract, safe_file, native_env
 from workflow_adapters import (
     PROJECT_SETTINGS,
+    quota_policy,
     check_stop_hooks,
     validate_config,
     model_evidence,
@@ -25,6 +26,9 @@ from workflow_adapters import (
 )
 from workflow_journal import (
     Store,
+    Quota,
+    exceeds,
+    measured_usage,
     atomic,
     encoded,
     read_json,
@@ -250,7 +254,7 @@ class Runtime:
                 pair["model_identity"] = "observed" if observed else "declared"
                 return pair
 
-    def doctor(self, profile="product"):
+    def doctor(self, profile="product", *, inspect_default=True):
         if profile not in self.config["profiles"]:
             raise ValueError("unknown profile")
         p = self.config["profiles"][profile]
@@ -302,6 +306,15 @@ class Runtime:
             )
         if not p["enabled"]:
             reasons.append("profile disabled")
+        card = verified and verified["data"].get("card")
+        if not card:
+            verified = None
+            try:
+                card = self.installation_card(profile, inspect_default=inspect_default)
+            except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+                reasons.append(str(exc))
+        if active and active["data"].get("card") != card:
+            active = None
         if not verified:
             reasons.append("real installation probes have not passed")
         if not active:
@@ -316,7 +329,7 @@ class Runtime:
             "binding_hash": b,
             "reasons": reasons,
             "role_launches": 0,
-            "decision_card": self.installation_card(profile),
+            "decision_card": card,
         }
 
     def activate(self, profile, source):
@@ -325,16 +338,30 @@ class Runtime:
             report = self.doctor(profile)
             if not report["verified"]:
                 raise ValueError("real installation verification required")
-            card = self.installation_card(profile)
+            card = report["decision_card"]
             record = resolve_decision(self.config, source, card, self.root)
             s.observe(
                 "installation-active",
-                {"binding_hash": report["binding_hash"], "decision": record},
+                {"binding_hash": report["binding_hash"], "decision": record, "card": card},
                 {"human-source": encoded(record)},
             )
         return self.doctor(profile)
 
-    def installation_card(self, profile):
+    def _capabilities(self, profile):
+        return adapter_call(self.config["sandbox"], {
+            "protocol": 1, "operation": "quota-capabilities", "profile": profile,
+            "root": str(self.root),
+        }, cwd=self.root)
+
+    def installation_card(self, profile, *, capabilities=None, inspect_default=True):
+        limits = self.config.get("quotas")
+        if (capabilities is None and limits and "tokens" not in limits["R2"]
+                and inspect_default and self.frozen and self.config["profiles"][profile]["enabled"]):
+            try:
+                capabilities = self._capabilities(profile)
+            except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+                raise ValueError("quotas.R2.tokens: default unavailable, set a manual limit") from exc
+        policy = quota_policy(self.config, capabilities)
         owners = {
             a["owner_id"]
             for a in self.config["authorities"]
@@ -346,7 +373,8 @@ class Runtime:
             "owner_id": next(iter(owners)),
             "action": "activate",
             "scope": [profile],
-            "subject_hash": self.binding_hash(profile),
+            **policy,
+            "subject_hash": digest({"binding": self.binding_hash(profile), **policy}),
         }
 
     def source_entries(self):
@@ -483,7 +511,11 @@ class Runtime:
         with s.lock():
             history = s.events()
             state = self._state(s, events=history)
-            if not self.doctor(state["profile"])["active"]:
+            ledger = Quota(history)
+            if ledger.policy:
+                state["quota"] = ledger.view()
+            report = self.doctor(state["profile"], inspect_default=False)
+            if not report["active"]:
                 return dict(
                     state,
                     state="blocked",
@@ -491,6 +523,14 @@ class Runtime:
                     reason="installation not active",
                     next_action=None,
                 )
+            card = report.get("decision_card")
+            if (ledger.legacy or ledger.violation or
+                    (ledger.policy and card and ledger.subject != digest([card["quotas"], card["r2_source"]]))):
+                reason = "quota violation" if ledger.violation else "quota policy changed"
+                return dict(state, state="blocked", reason=reason, next_action=None, decision_action=None)
+            if ledger.pending and "check_hash" in ledger.pending:
+                return dict(state, state="interrupted", reason="quota unresolved", decision_action=None,
+                            next_action="next" if ledger.pending["embedded"] else "verify")
             if s.pending_transaction():
                 return dict(
                     state,
@@ -536,6 +576,13 @@ class Runtime:
                     reason="contract or installation changed",
                     next_action="critic",
                 )
+            if ledger.policy and state["quota"]["exhausted"] and state["state"] != "interrupted":
+                needs_work = (_ready_role(state) or state.get("decision_action") == "resume"
+                              or (state.get("decision_action") == "accept"
+                                  and not self.check_results(c, state)["observed"]))
+                if needs_work and state["state"] != "running":
+                    return dict(state, state="blocked", decision_action=None,
+                                next_action=None, reason="quota exhausted")
             if c.fields["Autonomy Level"] == "R1" and _ready_role(state):
                 return self._r1_view(c, state, history)
             if state["state"] == "running":
@@ -579,6 +626,11 @@ class Runtime:
                 )
                 if completed:
                     state["last_receipt"] = completed["hash"]
+                    if usable and ledger.policy and state["quota"]["exhausted"]:
+                        # next can consume a successful receipt, never start another attempt.
+                        state["decision_action"] = None
+                        if completed["data"]["exit_code"] != 0:
+                            state.update(state="blocked", reason="quota exhausted")
             if state["state"] in ("waiting", "interrupted") and state.get(
                 "decision_action"
             ):
@@ -614,8 +666,10 @@ class Runtime:
         s = self.store(change)
         if not c.path.is_dir() or c.path.parent != self.root / "openspec/changes":
             raise ValueError("native execution requires an active change directory")
-        if not self.doctor(profile)["active"]:
+        report = self.doctor(profile, inspect_default=False)
+        if not report["active"]:
             raise ValueError("installation not active")
+        card = report.get("decision_card") or self.installation_card(profile, inspect_default=False)
         target_files = admission.check_targets(
             str(self.root),
             target_files,
@@ -644,6 +698,12 @@ class Runtime:
             raise ValueError("target outside profile")
         with s.lock():
             previous = self._state(s)
+            ledger = Quota(s.events())
+            if ledger.pending or ledger.violation or ledger.legacy:
+                raise ValueError("unresolved quota history")
+            if ledger.policy and (ledger.policy != card["quotas"] or
+                                  ledger.subject != digest([card["quotas"], card["r2_source"]])):
+                raise ValueError("quota policy changed, restore the original installation")
             if s.pending_publication() or previous["state"] in ("running", "interrupted"):
                 raise ValueError("unresolved execution")
             if previous.get("contract_hash") == c.contract_hash and previous.get(
@@ -658,6 +718,9 @@ class Runtime:
             }
             atomic(s.path / "orchestrator.json", encoded(declaration))
             inputs = {
+                "level": c.fields["Autonomy Level"],
+                "quotas": card["quotas"],
+                "quota_subject": digest([card["quotas"], card["r2_source"]]),
                 "contract": c.contract_hash,
                 "sources": c.sources,
                 "targets": target_files,
@@ -747,6 +810,7 @@ class Runtime:
             state.pop("decision_card", None)
             state.pop("model_pair", None)
             state.pop("question", None)
+            state.pop("quota", None)
             action = state["decision_action"]
             if action == "accept":
                 self.require_full_result(c, state)
@@ -1212,8 +1276,8 @@ class Runtime:
     def _step(self, change, *, profile="product", target_files=None, cursor=None):
         s = self.store(change)
         def save_stop(state):
-            saved = self._save(s, state)
-            return self.status(change) if cursor is not None else saved
+            self._save(s, state)
+            return self.status(change)
 
         # Observe before waiting for the lock. Between steps use the position
         # captured by this run, never a fresh one that might include another client.
@@ -1231,10 +1295,16 @@ class Runtime:
                 if self._state(s).get("task")
                 else profile
             )
-            if not self.doctor(selected)["active"]:
+            if not self.doctor(selected, inspect_default=False)["active"]:
                 return current
             state = self._state(s)
             if current["state"] == "interrupted":
+                pending = Quota(s.events()).pending
+                if pending and "check_hash" in pending:
+                    if pending["embedded"]:
+                        self.verify(change)
+                        return self.status(change)
+                    return current
                 try:
                     return self._recover(change, s, state, s.pending_publication())
                 except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -1251,13 +1321,15 @@ class Runtime:
             elif current["state"] != "ready":
                 return current
             c = load_contract(change, root=self.root)
+            if state["state"] != "ready":
+                return state
+            if state["pending_plan"]["stage"] != "archive" and Quota(s.events()).view()["exhausted"]:
+                return self.status(change)
             stage = state["pending_plan"]["stage"]
             if stage == "archive":
                 return self.archive(change)
             if stage not in ROLES:
                 raise ValueError("unknown route plan")
-            if state["state"] != "ready":
-                return state
             ceiling = self._ceiling(s, state)
             if ceiling:
                 state.update(state="waiting", reason=ceiling, next_action=None,
@@ -1275,6 +1347,9 @@ class Runtime:
                 route.check_critic_input(ctx, "next")
             if stage == "reviewer" and not self.check_results(c, state)["observed"]:
                 self.verify(change, missing_only=True)
+                ledger = Quota(s.events())
+                if ledger.pending or ledger.violation or ledger.view()["exhausted"]:
+                    return self.status(change)
                 _, problem = self._check_evidence(c, state)
                 if problem:
                     state.update(
@@ -1308,8 +1383,10 @@ class Runtime:
                 supervisor_pid=os.getpid(),
                 next_action=None,
             )
+            budget = Quota(s.events()).budget()
             state["role_launches"] += 1
             request = {
+                "budget": budget,
                 "protocol": 1,
                 "execution_id": eid,
                 "role": stage,
@@ -1363,6 +1440,7 @@ class Runtime:
                     "stage": stage,
                     "model": model,
                     "provider_usage": None,
+                    "budget": budget,
                     "inputs_hash": state["inputs_hash"],
                     "supervisor_pid": os.getpid(),
                     "state": state,
@@ -1393,7 +1471,9 @@ class Runtime:
         except (ValueError, OSError) as exc:
             result = {"exit_code": 127, "stdout": "", "stderr": str(exc)}
         if cursor is None and c.fields["Autonomy Level"] != "R1":
-            return self._finish_execution(change, result)
+            outcome = self._finish_execution(change, result)
+            quota = Quota(s.events()).view()
+            return self.status(change) if quota["exhausted"] else dict(outcome, quota=quota)
 
         # Only the publication and its snapshot share this lock. A second
         # caller can still observe running while the external role executes.
@@ -1418,6 +1498,13 @@ class Runtime:
             if e["kind"] == "execution-started" and e["data"]["execution_id"] == eid
         )
         request = admission._json(s.blob(started["blobs"]["request"]).decode())
+        usage = measured_usage(started["data"], result)
+        if usage is None:
+            with s.lock():
+                s.observe("execution-unresolved", {"execution_id": eid, "request_hash": digest(request)})
+                state.update(state="interrupted", reason="quota unresolved", next_action="verify",
+                             decision_action=None)
+                return self._save(s, state)
         stage, model, before = (
             request["role"],
             request["model"],
@@ -1429,20 +1516,10 @@ class Runtime:
             result.get("stdout", ""),
             result.get("stderr", ""),
         )
-        if (
-            "exit_code" not in result
-            or (code is not None and type(code) is not int)
-            or not isinstance(stdout, str)
-            or not isinstance(stderr, str)
-        ):
-            state.update(
-                state="blocked",
-                reason="invalid observer response",
-                next_action=None,
-                decision_action=None,
-            )
-            s.observe("invalid-observation", {"execution_id": eid})
-            return self._save(s, state)
+        malformed = not isinstance(stdout, str) or not isinstance(stderr, str)
+        if malformed:
+            # Account for the measured attempt even when its output cannot be used.
+            stdout, stderr = "", "invalid observer response"
         try:
             package = admission._json(stdout)
         except ValueError:
@@ -1476,13 +1553,17 @@ class Runtime:
             }
             binding = self.config["model_identity"]["bindings"][model]
             data.update(binding)
-            if code is not None:
-                data.update(model_evidence(result, binding))
-                if data["model_identity"] == "conflict":
-                    error = data["reason"]
-            else:
-                data["model_identity"] = "declared"
+            data.update(model_evidence(result, binding))
+            if data["model_identity"] == "conflict":
+                error = data["reason"]
             data["request_hash"] = digest(request)
+            data["usage"] = result["usage"]
+            if malformed:
+                error = "invalid observer response"
+            if result.get("aborted") is True and code == 0:
+                error = "aborted execution"
+            if exceeds(started["data"], usage):
+                error = "quota violation"
             blobs = {"stdout": stdout.encode(), "stderr": stderr.encode()}
             if not error:
                 try:
@@ -1504,7 +1585,7 @@ class Runtime:
                     error = str(exc)
             data["failure"] = error
             receipt = s.observe(
-                "execution-completed" if code is not None else "execution-unresolved", data, blobs
+                "execution-completed", data, blobs
             )
             if error or reconciled:
                 retryable = error in (
@@ -1513,7 +1594,7 @@ class Runtime:
                     "execution-failed",
                 )
                 usable = error is None or retryable
-                interrupted = error == "interrupted" or (reconciled and usable)
+                interrupted = reconciled and usable
                 state.update(
                     state=(
                         "interrupted"
@@ -1522,7 +1603,7 @@ class Runtime:
                     ),
                     reason=error or "observed result recovered, next can finish the transition",
                     decision_action="resume" if usable else None,
-                    next_action="verify" if error == "interrupted" else None,
+                    next_action=None,
                     last_receipt=receipt["event_hash"],
                 )
                 saved = self._save(s, state)
@@ -1544,12 +1625,31 @@ class Runtime:
                 raise
 
     def verify(self, change, *, missing_only=False, retry_recovery=False):
+        store = self.store(change)
+        position = _journal_position(store)
+        with store.lock():
+            if position != _journal_position(store):
+                return self.status(change)
+            return self._verify_locked(change, missing_only, retry_recovery)
+
+    def _verify_locked(self, change, missing_only, retry_recovery):
         s = self.store(change)
         c = load_contract(change, root=self.root)
         state = self._state(s)
-        if not self.doctor(state["profile"])["active"]:
+        if not self.doctor(state["profile"], inspect_default=False)["active"]:
             raise ValueError("installation not active")
         current = self.status(change, retry_recovery=retry_recovery)
+        ledger = Quota(s.events())
+        if ledger.violation or ledger.legacy or current["reason"] == "quota policy changed":
+            raise ValueError(current["reason"])
+        if ledger.pending and "check_hash" in ledger.pending:
+            start = ledger.pending
+            result = adapter_call(self.config["sandbox"], {
+                "operation": "observe", "protocol": 1, "root": str(self.root),
+                "execution_id": start["execution_id"], "request_hash": start["request_hash"],
+            }, cwd=self.root)
+            self._finish_check(s, start, result, c, state)
+            return self.status(change)
         if current["state"] == "interrupted":
             if s.pending_publication() or any(
                 ev["kind"] == "execution-completed" and ev["data"]["execution_id"] == state["execution_id"]
@@ -1585,7 +1685,8 @@ class Runtime:
                 if any(ev["kind"] == "execution-completed"
                        and ev["data"]["execution_id"] == state["execution_id"] for ev in s.events()):
                     return current
-                return self._finish_execution(change, observed, reconciled=True)
+                outcome = self._finish_execution(change, observed, reconciled=True)
+                return self.status(change) if Quota(s.events()).view()["exhausted"] else outcome
         if current["reason"] == "reviewed code changed":
             if (
                 c.contract_hash != state["contract_hash"]
@@ -1632,45 +1733,51 @@ class Runtime:
                 raise ValueError("unknown check requirement")
             if not set(check["requirement_ids"]) <= scope:
                 continue
-            output = s.path / "checks" / uuid.uuid4().hex
+            ledger = Quota(s.events())
+            if ledger.view()["exhausted"]:
+                if results:
+                    break
+                raise ValueError("quota exhausted")
+            eid = uuid.uuid4().hex
+            output = s.path / "checks" / eid
             output.mkdir(parents=True)
-            r = run_protected(
-                self.config,
-                check["argv"],
-                {},
-                root=self.root,
-                write_files=[],
-                output_dir=output,
-                protected=self.protected_paths(),
-                read_denied=[self.base, *self.config["decision_source"]["roots"]],
-            )
-            if self.source_entries() != before:
-                raise ValueError("verification changed sources")
-            if type(r.get("exit_code")) is not int:
-                raise ValueError("unobserved verification")
-            receipt = s.observe(
-                "verification",
-                {
-                    "requirements": check["requirement_ids"],
-                    "code_hash": digest(before),
-                    "inputs_hash": state["inputs_hash"],
-                    "check_hash": digest(check),
-                    "command": check["argv"],
-                    "exit_code": r["exit_code"],
-                },
-                {
-                    "stdout": str(r.get("stdout", "")).encode(),
-                    "stderr": str(r.get("stderr", "")).encode(),
-                },
-            )
-            results.append(
-                {
-                    "requirements": check["requirement_ids"],
-                    "passed": r["exit_code"] == 0,
-                    "receipt": receipt,
-                }
-            )
+            inputs = dict(execution_id=eid, command=check["argv"], inputs_hash=state["inputs_hash"],
+                          code_hash=digest(before), profile=state["profile"], budget=ledger.budget(check=True))
+            attempt = dict(execution_id=eid, request_hash=digest(inputs), budget=inputs["budget"])
+            start = dict(inputs, request_hash=attempt["request_hash"], check_hash=digest(check),
+                         requirements=check["requirement_ids"], embedded=missing_only)
+            s.observe("verification-started", start)
+            try:
+                result = run_protected(
+                    self.config, check["argv"], {}, root=self.root, write_files=[],
+                    output_dir=output, protected=self.protected_paths(), attempt=attempt,
+                    read_denied=[self.base, *self.config["decision_source"]["roots"]],
+                )
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                return self.status(change)
+            receipt = self._finish_check(s, start, result, c, state)
+            if receipt is None:
+                return self.status(change)
+            results.append({"requirements": check["requirement_ids"],
+                            "passed": result["exit_code"] == 0, "receipt": receipt})
         return results
+
+    def _finish_check(self, store, start, result, contract, state):
+        usage = measured_usage(start, result)
+        if usage is None:
+            return None
+        stale = (start["code_hash"] != self.source_snapshot()
+                 or start["inputs_hash"] != state["inputs_hash"]
+                 or contract.contract_hash != state["contract_hash"])
+        aborted = stale or result.get("aborted") is True or exceeds(start, usage)
+        receipt = store.observe(
+            "verification-aborted" if aborted else "verification",
+            dict(start, exit_code=result["exit_code"], usage=result["usage"], stale=stale),
+            {key: str(result.get(key, "")).encode() for key in ("stdout", "stderr")},
+        )
+        if stale:
+            raise ValueError("verification changed sources or inputs")
+        return None if aborted else receipt
 
     def check_results(self, c, state):
         return self._check_evidence(c, state)[0]
@@ -1774,7 +1881,8 @@ class Runtime:
             reason="archived",
             audit=authorized["audit"],
         )
-        return self._save(s, state)
+        saved = self._save(s, state)
+        return dict(saved, quota=Quota(s.events()).view())
 
     def archive(self, change):
         s = self.store(change)
@@ -1782,7 +1890,7 @@ class Runtime:
         with self.store(".publication").lock(), s.lock():
             state = self._state(s)
             if state.get("state") == "complete":
-                return state
+                return dict(state, quota=Quota(s.events()).view())
             authorized = s.latest("archive-authorized")
             if authorized and (
                 s.pending_transaction()
@@ -1990,8 +2098,11 @@ class Runtime:
             raise ValueError("run the pinned controller outside the candidate worktree")
         if not self.config["profiles"][profile]["enabled"]:
             raise ValueError("profile disabled")
-        card = self.installation_card(profile)
-        human = resolve_decision(self.config, source, card, self.root)
+        card = self.installation_card(profile, capabilities=self._capabilities(profile))
+        try:
+            human = resolve_decision(self.config, source, card, self.root)
+        except ValueError as exc:
+            raise ValueError(f"{exc}. Current installation card: {encoded(card).decode()}") from exc
         s = self.store(".installation-" + profile)
         binding = self.binding_hash(profile)
         with s.lock():
@@ -2095,6 +2206,7 @@ class Runtime:
                 raise ValueError("set TMPDIR outside the project and protected installation paths")
             with tempfile.TemporaryDirectory(prefix="aef-rehearsal-", dir=parent) as folder:
                 rehearsal = _make_rehearsal(Path(folder), self, profile)
+                rehearsal.trial_card = card
                 change = rehearsal.root / "openspec/changes/01-installation"
                 for _ in range(int(self.cfg.get("CHAIN_MAX_DISPATCH") or "12") + 2):
                     state = rehearsal.next(
@@ -2149,6 +2261,7 @@ class Runtime:
                     "binding_hash": binding,
                     "profile": profile,
                     "archive_hashes": before_archive,
+                    "card": card,
                 },
             )
         return self.doctor(profile)
@@ -2275,6 +2388,8 @@ print(json.dumps(dict(confidentiality(),token=r['token'],blocked=blocked,wrote=w
                 initial = {
                     str(p): p.read_bytes() if p.is_file() else None for p in denied
                 }
+                if not write_files:
+                    request["budget"] = {"time_ms": 30000, "tokens": 0}
                 result = run_protected(
                     self.config,
                     [sys.executable, str(script)],
@@ -2307,6 +2422,13 @@ print(json.dumps(dict(confidentiality(),token=r['token'],blocked=blocked,wrote=w
                     raise ValueError(
                         "observer cannot recover exact completed execution"
                     )
+                if not write_files:
+                    import select
+                    start = dict(request, request_hash=digest(request))
+                    usage = measured_usage(start, result)
+                    if (not usage or exceeds(start, usage) or result.get("usage") != recovered.get("usage")
+                            or select.select([listener], [], [], 0)[0]):
+                        raise ValueError("quota protection probe failed")
                 observation = admission._json(result.get("stdout", ""))
                 if (
                     result.get("exit_code") != 0
@@ -2387,12 +2509,13 @@ print(json.dumps(dict(confidentiality(),token=r['token'],blocked=blocked,wrote=w
 class _InstallationRehearsal(Runtime):
     """A disposable, explicitly synthetic human boundary. Never used by a normal command."""
 
-    def doctor(self, profile="product"):
+    def doctor(self, profile="product", *, inspect_default=True):
         return {
             "active": True,
             "verified": False,
             "profile": profile,
             "rehearsal": True,
+            "decision_card": getattr(self, "trial_card", None),
         }
 
     def _decision(self, store, contract, state, identity, action):
@@ -2454,7 +2577,7 @@ def _make_rehearsal(folder, installed, profile):
     form = "openspec/schemas/aef/templates/acceptance.md"
     put(form, safe_file(installed.root / form, installed.root).read_text(encoding="utf-8"))
     change = "openspec/changes/01-installation"
-    owner = installed.installation_card(profile)["owner_id"]
+    owner, = {a["owner_id"] for a in installed.config["authorities"] if "activate" in a["actions"]}
     rid = installed.config["profiles"][profile]["checks"][0]["requirement_ids"][0]
     token = uuid.uuid4().hex
     meta = (

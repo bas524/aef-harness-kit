@@ -138,6 +138,33 @@ def model_evidence(result, binding):
     return {"model_identity": "conflict", "reason": reason}
 
 
+def _limit(value, path):
+    require(type(value) is int and 1 <= value <= 2147483647, path, "expected integer 1..2147483647")
+    return value
+
+
+def quota_policy(config, capabilities=None):
+    """Resolve the installation snapshot. Never infer a budget from current usage."""
+    if "quotas" not in config:
+        raise ValueError("quotas: configure time and token limits before activation")
+    limits = {level: {"tokens": None, **row} for level, row in config["quotas"].items()}
+    if capabilities is not None:
+        require(type(capabilities.get("version")) is int and capabilities["version"] == 1
+                and all(capabilities.get(k) is True for k in ("hard_time", "hard_tokens", "observe_usage")),
+                "quota-capabilities", "need version 1, hard_time, hard_tokens and observe_usage")
+    source = "manual"
+    if limits["R2"]["tokens"] is None:
+        key = "quotas.R2.tokens"
+        default = (capabilities or {}).get("r2_default")
+        require(isinstance(default, dict) and set(default) == {"source", "scope", "unit", "tokens"}
+                and default["source"] in ("account", "session", "platform")
+                and default["scope"] == "change" and default["unit"] == "input_plus_output",
+                key, "no confirmed per-change default, set the token limit manually")
+        limits["R2"]["tokens"] = _limit(default["tokens"], key)
+        source = default["source"]
+    return {"quotas": limits, "r2_source": source}
+
+
 def validate_config(config, root):
     c = copy.deepcopy(config)
     # Legacy configurations remain readable for audits and upgrade diagnostics.
@@ -152,9 +179,18 @@ def validate_config(config, root):
             "profiles",
             "exceptions",
             *identity_keys,
+            *(("quotas",) if isinstance(c, dict) and "quotas" in c else ()),
         ),
         "config",
     )
+    if "quotas" in c:
+        obj(c["quotas"], ("R1", "R2", "R3"), "quotas")
+        for level, row in c["quotas"].items():
+            path = "quotas." + level
+            require(type(row) is dict and "time_ms" in row and set(row) <= {"time_ms", "tokens"},
+                    path, "expected time_ms and optionally tokens")
+            for key, value in row.items():
+                _limit(value, path + "." + key)
     if "model_identity" in c:
         validate_identity(c["model_identity"])
     require(
@@ -442,13 +478,19 @@ def run_protected(
     output_dir,
     protected,
     read_denied=(),
+    attempt=None,
 ):
     """The adapter supplies OS containment, the controller observes its child result."""
+    if "budget" in request:
+        attempt = dict(execution_id=request["execution_id"], request_hash=digest(request),
+                       budget=request["budget"])
+    timeout = min(3600, attempt["budget"]["time_ms"] / 1000) if attempt else 3600
     return adapter_call(
         config["sandbox"],
         {
             "protocol": 1,
             "operation": "run",
+            **(attempt or {}),
             "command": command,
             "request": request,
             "write_files": write_files,
@@ -464,7 +506,7 @@ def run_protected(
             "root": str(root),
         },
         cwd=root,
-        timeout=3600,
+        timeout=timeout,
     )
 
 
