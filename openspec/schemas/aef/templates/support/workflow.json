@@ -1,5 +1,10 @@
 {
   "schema_version": 1,
+  "quotas": {
+    "R1": {"time_ms": 600000, "tokens": 20000},
+    "R2": {"time_ms": 3600000, "tokens": 20000},
+    "R3": {"time_ms": 3600000}
+  },
   "model_identity": {
     "different_families": true,
     "bindings": {

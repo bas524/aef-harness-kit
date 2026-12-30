@@ -155,6 +155,9 @@ ID: REQ-1
         digest = hashlib.sha256(adapter.read_bytes()).hexdigest()
         self.config = {
             "schema_version": 1,
+            "quotas": {"R1": {"time_ms": 6000, "tokens": 1500},
+                       "R2": {"time_ms": 10000, "tokens": 1000},
+                       "R3": {"time_ms": 3600000}},
             "model_identity": self.identity(),
             "sandbox": {
                 "protocol": 1,
@@ -273,6 +276,17 @@ ID: REQ-1
         return importlib.import_module("workflow_runtime").Runtime(self.root)
 
 
+def metered(result, request, kw, ms=1, tokens=(2, 3)):
+    from workflow_journal import digest
+    a = request or kw.get("attempt")
+    if not a:
+        return result
+    incoming, outgoing = tokens if request else (0, 0)
+    return dict(result, execution_id=a["execution_id"],
+                request_hash=digest(request) if request else a["request_hash"],
+                usage=dict(time_ms=ms, input_tokens=incoming, output_tokens=outgoing))
+
+
 class SyntheticExecution:
     """Test-only trusted boundary. Never writes installation-verified or active."""
 
@@ -283,6 +297,9 @@ class SyntheticExecution:
         self.change_before_result = None
 
     def run(self, config, command, request, **kw):
+        return metered(self.execute(config, command, request, **kw), request, kw)
+
+    def execute(self, config, command, request, **kw):
         if not request:
             result = subprocess.run(
                 command, cwd=kw["root"], capture_output=True, text=True
@@ -893,7 +910,8 @@ class NativeWorkflow(unittest.TestCase):
             path.write_text(old)
             with patch(
                 "workflow_runtime.run_protected",
-                return_value={"exit_code": 1, "stdout": "failed", "stderr": ""},
+                side_effect=lambda c, a, r, **kw: metered(
+                    {"exit_code": 1, "stdout": "failed", "stderr": ""}, r, kw),
             ):
                 e.verify(self.f.change)
             with self.assertRaisesRegex(ValueError, "checks"):
@@ -970,8 +988,8 @@ class NativeWorkflow(unittest.TestCase):
                 "workflow_runtime.adapter_call",
                 return_value={
                     "execution_id": result["execution_id"],
-                    "request_hash": "wrong",
                     **remembered["result"],
+                    "request_hash": "wrong",
                 },
             ):
                 with self.assertRaisesRegex(ValueError, "observation"):
@@ -1032,6 +1050,7 @@ class NativeWorkflow(unittest.TestCase):
                     "execution_id": request["execution_id"],
                     "request_hash": digest(request),
                     "exit_code": code,
+                    "usage": dict(time_ms=1, input_tokens=2, output_tokens=3),
                     "stdout": stdout,
                     "stderr": "",
                 }
@@ -1738,9 +1757,11 @@ def recovery_worker(folder, point):
         with (base / "calls").open("a") as out:
             print(label, file=out)
         if not request:
-            if label == "print(2)":
-                stop("check")
-            return actor.run(config, command, request, **kw)
+            result = actor.run(config, command, request, **kw)
+            if label == "print(2)" and point in ("check", "explicit"):
+                put(base / "response", json.dumps(result))
+                os._exit(74)
+            return result
         if point == "live" and (not grouped or label == "producer"):
             put(base / "pending", "1")
             while not (base / "release").exists():
@@ -1751,6 +1772,8 @@ def recovery_worker(folder, point):
         if (base / "wrapper").is_file():
             from vendor_neutral import dispatch
             result = dispatch(config, command, request, **kw)
+            if point == "unmetered":
+                result.pop("usage")
         else:
             result = actor.run(config, command, request, **kw)
         if point in ("waiver", "waiver-ready"):
@@ -1836,7 +1859,9 @@ def recovery_worker(folder, point):
             def crash(*args, **kwargs):
                 os._exit(74)
             e.receive = crash
-        if grouped:
+        if point in ("verify", "explicit"):
+            result = e.verify(f.change)
+        elif grouped:
             result = e.run(f.change)
         else:
             result = e.status(f.change) if point == "status" else e.next(f.change)
@@ -2375,16 +2400,276 @@ class Recovery(unittest.TestCase):
         self.assertEqual(self.calls().count("producer"), 1)
 
     def test_recovery_check_interruption(self):
-        for point, repeat, inactive in (("check", True, False), ("checks-completed", False, False),
-                                         ("check", False, True)):
-            self.fixture("reviewer", checks=["print(1)", "print(2)"])
-            self.step(point, 74)
-            result = self.step("inactive" if inactive else "next")
+        for outcome in ("ok", "aborted", "inactive", "explicit", "boundary"):
+            def limits(f):
+                if outcome == "boundary":
+                    f.config["quotas"]["R2"]["time_ms"] = 4
+            self.fixture("reviewer", checks=["print(1)", "print(2)"], setup=limits)
+            explicit = outcome == "explicit"
+            self.step("explicit" if explicit else "check", 74)
+            initial = self.step("status")
+            self.assertEqual(initial["state"], "interrupted")
+            self.assertEqual(self.step("run:next"), initial)
+            self.assertEqual(self.step("unknown")["state"], "interrupted")
+            self.assertEqual(self.calls(), ["print(1)", "print(2)"])
+            if outcome == "inactive":
+                self.assertEqual(self.step("inactive")["state"], "blocked")
+                self.assertEqual(len(events(self.store, "verification")), 1)
+                continue
+            if outcome == "aborted":
+                file = self.base / "response"
+                put(file, json.dumps(dict(json.loads(file.read_text()), aborted=True, exit_code=1)))
+            if explicit:
+                self.assertEqual(self.step()["next_action"], "verify")
+            self.step("verify" if explicit else "next")
+            self.assertEqual(self.calls(), ["print(1)", "print(2)"])
+            self.assertEqual(self.step("status")["quota"]["spent"]["time_ms"], 4)
+            result = self.step()
+            if outcome == "boundary":
+                self.assertEqual(result["reason"], "quota exhausted")
+                self.assertEqual(len(events(self.store, "verification")), 2)
+                continue
             self.assertEqual(self.calls().count("print(1)"), 1)
-            self.assertEqual(self.calls().count("print(2)"), 1 + repeat)
-            self.assertEqual(self.calls().count("reviewer"), int(not inactive))
-            self.assertEqual(len(events(self.store, "verification")), 1 if inactive else 2)
-            self.assertEqual(result["state"], "blocked" if inactive else "ready")
+            self.assertEqual(self.calls().count("print(2)"), 1 + (outcome == "aborted"))
+            self.assertEqual(self.calls().count("reviewer"), 1)
+            self.assertEqual(len(events(self.store, "verification")), 2)
+            self.assertEqual(self.step("status")["quota"]["spent"]["time_ms"], len(self.calls()) + 2)
+
+    def measured(self, ms, incoming, outgoing, *, grouped=False):
+        budgets = []
+        def launch(config, argv, request, **kwargs):
+            budgets.append((request or kwargs["attempt"])["budget"])
+            result = self.actor.run(config, argv, request, **kwargs)
+            result["usage"].update(time_ms=ms, input_tokens=incoming, output_tokens=outgoing)
+            return result
+        with patch("workflow_runtime.run_protected", side_effect=launch):
+            (self.e.run if grouped else self.e.next)(self.f.change)
+        self.assertEqual(len(budgets), 1)
+        return budgets[0]
+
+    @staticmethod
+    def level(f, value):
+        f.tasks.write_text(f.tasks.read_text().replace("## Autonomy Level\nR2\n",
+                                                       "## Autonomy Level\n" + value + "\n"))
+
+    def change_level(self, old, new):
+        f = self.f
+        f.tasks.write_text(f.tasks.read_text().replace("## Autonomy Level\n" + old,
+                                                       "## Autonomy Level\n" + new))
+        self.e.prepare(f.change, "product", ["src/feature.py"])
+        return self.e.status(f.change)["quota"]
+
+    def test_quota_binding(self):
+        for profile in ("product", "harness", "research"):
+            for level in ("R1", "R2", "R3"):
+                self.fixture(profile=profile, setup=lambda f: self.level(f, level))
+                if level == "R1":
+                    self.actor.approve("resume")
+                budget = self.measured(1, 1, 2)
+                self.assertEqual(budget, dict({"tokens": None}, **self.f.config["quotas"][level]))
+        self.fixture()
+        self.measured(2000, 100, 200)
+        for a, b in (("R2", "R1"), ("R1", "R2")):
+            q = self.change_level(a, b)
+            self.assertEqual(q["level"], b)
+            self.assertEqual(q["available"], dict(time_ms=4000, tokens=700))
+        self.f.config["quotas"]["R2"]["tokens"] += 1
+        self.f.save_config()
+        engine = self.f.engine()
+        with patch.object(engine, "doctor", return_value={"active": True}):
+            self.assertEqual(engine.status(self.f.change)["state"], "blocked")
+            with self.assertRaises(ValueError):
+                engine.prepare(self.f.change, "product", ["src/feature.py"])
+
+    def test_quota_boundaries(self):
+        for ms, tokens in ((8000, 1), (12, 700), (8001, 1), (1, 701), (8000, 700)):
+            self.fixture()
+            self.assertEqual(self.measured(2000, 120, 180), dict(time_ms=10000, tokens=1000))
+            self.actor.approve("architecture")
+            self.assertEqual(self.measured(ms, tokens, 0), dict(time_ms=8000, tokens=700))
+            stopped = self.step("status")
+            self.assertEqual(stopped["reason"], "quota violation" if ms > 8000 or tokens > 700 else "quota exhausted")
+            self.assertEqual(stopped["state"], "blocked")
+            self.assertNotIn("decision_card", stopped)
+            self.assertEqual(self.step("run:next"), stopped)
+            self.assertFalse(self.calls())
+        for ms, tokens in ((9999, 999), (10000, 999), (9999, 1000)):
+            self.fixture()
+            self.measured(ms, tokens, 0)
+            self.actor.approve("architecture")
+            if ms == 9999 and tokens == 999:
+                self.assertEqual(self.measured(1, 0, 1), dict(time_ms=1, tokens=1))
+            self.assertEqual(self.step()["reason"], "quota exhausted")
+            self.assertFalse(self.calls())
+
+    def test_time_only_budget(self):
+        for grouped in (False, True):
+            self.fixture(setup=lambda f: self.level(f, "R3"))
+            self.measured(8000, 80000, 40000, grouped=grouped)
+            q = self.step("status")["quota"]
+            self.assertEqual(q["spent"]["tokens"], 120000)
+            for key in ("limit", "available", "reserved"):
+                self.assertIsNone(q[key]["tokens"])
+            self.actor.approve("architecture")
+            self.assertEqual(self.measured(3592000, 500, 500), dict(time_ms=3592000, tokens=None))
+            self.assertEqual(self.step("status")["quota"]["exhausted"], ["time_ms"])
+        self.fixture(setup=lambda f: self.level(f, "R3"))
+        self.step("observed", 74)
+        path = self.base / "response"
+        result = json.loads(path.read_text())
+        put(path, json.dumps(dict(result, usage={"time_ms": 1})))
+        self.assertEqual(self.step()["state"], "interrupted")
+        put(path, json.dumps(result))
+        self.step()
+        self.assertEqual(self.step("status")["quota"]["spent"]["tokens"], 5)
+
+    def test_quota_level_switch(self):
+        for spent in (12000, 21000):
+            def setup(f):
+                self.level(f, "R3")
+                f.config["quotas"]["R2"]["tokens"] = 20000
+            self.fixture(setup=setup)
+            self.measured(1, spent, 0)
+            for a, b in (("R3", "R2"), ("R2", "R3")):
+                q = self.change_level(a, b)
+                self.assertEqual(q["available"]["tokens"], max(0, 20000-spent))
+                self.assertEqual(q["spent"]["tokens"], spent)
+                if spent > 20000:
+                    self.assertEqual(self.step()["reason"], "quota exhausted")
+
+    def test_quota_checks(self):
+        for inline in (False, True):
+            for ms in (3, 10000):
+                def setup(f):
+                    f.config["quotas"]["R2"]["time_ms"] = ms
+                self.fixture("reviewer", checks=["print(1)", "print(2)"], setup=setup)
+                if not inline:
+                    with patch("workflow_runtime.run_protected", side_effect=self.actor.run):
+                        self.e.verify(self.f.change)
+                self.step()
+                started = events(self.store, "verification-started")
+                self.assertEqual(started[0]["data"]["budget"], dict(time_ms=ms-2, tokens=0))
+                self.assertEqual(len(started), 1 if ms == 3 else 2)
+                if ms == 3:
+                    self.assertNotIn("reviewer", self.calls())
+                    self.assertEqual(self.step("status")["reason"], "quota exhausted")
+                else:
+                    self.assertEqual(events(self.store, "execution-started")[-1]["data"]["budget"],
+                                     dict(tokens=990, time_ms=9996))
+
+    def test_quota_restart(self):
+        # A recovered receipt can be consumed at the limit, but cannot authorize a retry.
+        for resource, failed in (("time_ms", True), ("tokens", True), ("tokens", False)):
+            self.fixture()
+            self.step("observed", 74)
+            path = self.base / "response"
+            reply = json.loads(path.read_text())
+            if failed:
+                reply.update(exit_code=1, stdout="")
+            if resource == "time_ms":
+                reply["usage"]["time_ms"] = 10000
+            else:
+                reply["usage"].update(input_tokens=999, output_tokens=1)
+            put(path, json.dumps(reply))
+            observed = self.step("verify")
+            self.assertIsNone(observed.get("decision_action"))
+            self.assertEqual(observed, self.step("status"))
+            self.assertEqual(observed["quota"]["exhausted"], [resource])
+            self.assertNotIn("decision_card", observed)
+            if failed:
+                self.assertEqual((observed["state"], observed["reason"]), ("blocked", "quota exhausted"))
+                self.assertEqual(self.step(), observed)
+                self.assertEqual(self.step("run:next"), observed)
+            else:
+                self.assertEqual(observed["next_action"], "next")
+                self.step()
+                self.assertEqual(self.step("status")["decision_action"], "architecture")
+            self.assertEqual(len(events(self.store, "execution-started")), 1)
+
+        for point in ("execution-started", "observed", "execution-completed",
+                      "verification-started", "check", "checks-completed"):
+            role = point.startswith("execution") or point == "observed"
+            self.fixture("critic" if role else "reviewer", checks=["print(1)", "print(2)"])
+            self.step(point, 74)
+            before = self.step("status")
+            q = before["quota"]
+            if point.endswith("-started"):
+                self.assertTrue(q["pending_id"])
+                self.assertEqual(q["available"]["time_ms"], 0)
+                self.assertEqual(q["exhausted"], [])
+                self.assertEqual(self.step("run:next"), before)
+                continue
+            if point != "checks-completed":
+                self.step()
+            after = self.step("status")
+            self.assertEqual(after["quota"]["spent"]["time_ms"], 1 if role else 4)
+            self.assertEqual(self.step("status"), after)
+        self.fixture("reviewer", checks=["print(1)", "print(2)"])
+        self.step("explicit", 74)
+        put(self.f.root / "src/feature.py", "VALUE = 3\n")
+        with patch("workflow_runtime.adapter_call", return_value=json.loads((self.base / "response").read_text())):
+            with self.assertRaisesRegex(ValueError, "verification changed"):
+                self.e.verify(self.f.change)
+        self.assertEqual(self.step("status")["quota"]["spent"]["time_ms"], 4)
+        self.assertEqual(len(events(self.store, "verification")), 1)
+
+        # A lost explicit check may be observed concurrently, but never run twice.
+        self.fixture("reviewer", checks=["print(1)", "print(2)"])
+        self.step("explicit", 74)
+        workers = [self.spawn(p) for p in ("run:next", "next", "verify")]
+        for worker in workers:
+            self.finish(worker)
+        self.assertEqual(self.calls().count("print(2)"), 1)
+        self.assertEqual(len(events(self.store, "verification")), 2)
+
+    def test_quota_observation(self):
+        for field, value in (("time_ms", -1), ("input_tokens", 1.2), ("output_tokens", True),
+                             ("output_tokens", None), ("request_hash", "foreign"), ("execution_id", "foreign")):
+            self.fixture()
+            def execute(*args, **kwargs):
+                result = self.actor.run(*args, **kwargs)
+                put(self.base / "response", json.dumps(result))
+                (result["usage"] if "tokens" in field or field == "time_ms" else result)[field] = value
+                return result
+            with patch("workflow_runtime.run_protected", side_effect=execute):
+                self.e.next(self.f.change)
+            self.assertEqual(self.step("status")["quota"]["reserved"]["tokens"], 1000)
+            self.step()
+            self.assertEqual(self.step("status")["quota"]["spent"]["tokens"], 5)
+        for kind in ("timeout", "bad-output", "aborted", "claim"):
+            self.fixture()
+            def outcome(*args, **kw):
+                result = self.actor.run(*args, **kw)
+                if kind == "timeout":
+                    put(self.base / "response", json.dumps(result))
+                    raise subprocess.TimeoutExpired("worker", 1)
+                if kind == "bad-output":
+                    result["stdout"] = []
+                if kind == "aborted":
+                    result["aborted"] = True
+                if kind == "claim":
+                    result["stdout"] = json.dumps(dict(json.loads(result["stdout"]), usage={"tokens": 0}))
+                return result
+            with patch("workflow_runtime.run_protected", side_effect=outcome):
+                self.e.next(self.f.change)
+            if kind == "timeout":
+                self.assertEqual(self.step("status")["quota"]["reserved"]["tokens"], 1000)
+                self.step()
+            status = self.step("status")
+            if kind in ("bad-output", "aborted"):
+                self.assertEqual(status["state"], "blocked")
+            self.assertEqual(status["quota"]["spent"]["tokens"], 5)
+        for point in ("refused", "paused", "launch-failed"):
+            self.fixture("producer")
+            self.step(point, 74 if point in ("refused", "paused") else 0)
+            self.assertEqual(self.step("status")["quota"]["spent"]["tokens"], 10)
+        self.fixture()
+        self.step()
+        record = events(self.store, "execution-completed")[0]["data"]
+        self.store.observe("execution-completed", record)
+        self.assertEqual(self.step("status")["quota"]["spent"]["tokens"], 5)
+        self.store.observe("execution-completed", dict(record, exit_code=1))
+        self.assertEqual(self.step("status")["reason"], "quota violation")
 
     def test_recovery_publication(self):
         for point, foreign in (
@@ -2799,7 +3084,7 @@ class Recovery(unittest.TestCase):
         git(self.f.root, "restore", "openspec/changes/01-feature/design.md")
         obs = self.store.latest("execution-completed")
         self.store.observe("execution-completed", dict(obs["data"], exit_code=1))
-        self.assertBlocked("conflict")
+        self.assertBlocked("quota violation")
         with self.assertRaisesRegex(ValueError, "not waiting"):
             self.e.resume(self.f.change, "stale")
         self.assertFalse(events(self.store, "package-consumed"))

@@ -148,6 +148,17 @@ When the next action is a ready role, use `aef run "$CHANGE"`. The command reuse
 
 After a process interruption, run `status`, then `next`. In the `interrupted` state the controller checks the outcome by `execution_id`. With valid authorization and unchanged inputs it finishes the confirmed transition and returns the next state without restarting the role. Use `verify` to retrieve the outcome without advancing. Never retry an execution whose outcome is unknown. If a human decision is pending, use `record-decision` and `resume` as before. After `PARTIAL-COMPLETE`, correct the contract and obtain full admission.
 
+### One budget across attempts
+
+R2 requires both quotas. Each `quotas` row (R1, R2, R3) sets `time_ms` and optionally `tokens`. Each configured number is an integer from 1 to 2147483647. Only R1 and R3 allow unlimited tokens. Omit the field on those levels to keep counting without a cap. Explicit zero or null is invalid.
+
+1. Implement protocol 1 `operation=quota-capabilities` without a model call. Return `{"version":1,"hard_time":true,"hard_tokens":true,"observe_usage":true}`. When R2 omits `tokens`, also return `r2_default` with exactly `{"source":"session","scope":"change","unit":"input_plus_output","tokens":50000}` using `account`, `session` or `platform` as source. Use an allocated per-change limit only. A manual value wins. Without either, set `quotas.R2.tokens` before activation.
+2. Confirm `quotas` and `r2_source` on the card. Finish active changes before installing a new table. Recheck and reactivate. Retries, restarts and session changes never refill the budget. Switching levels keeps the stricter limit on each axis. The installation rehearsal uses a separate R2 budget. Synthetic measurements do not establish platform enforcement.
+3. Every metered `run` carries `execution_id`, `request_hash` and `budget`. Limit the process group by monotonic time rounded up to milliseconds. Human wait time is free. For roles, `budget.tokens` is the remaining allowance or null for uncapped use. Reserve input bounds and cap generation atomically across concurrent calls and retries. Refuse requests without a guaranteed bound. Respect tighter platform limits. For checks, zero forbids model access for the command and its children.
+4. Both `run` and `observe` return the same ID, hash, outcome and `usage` with nonnegative integer `time_ms`, `input_tokens` and `output_tokens`, including on failure. Count cached input once. An aborted check with no usable outcome sets `aborted=true`. For a check the hash covers `execution_id`, `command`, `inputs_hash`, `code_hash`, `profile` and `budget`. The role request includes the budget.
+
+Read `status.quota` for `level`, `limit`, `spent`, `reserved`, `available`, `pending_id` and `exhausted`. At `quota exhausted` no new execution may start. Acceptance of a complete result is still possible. Unknown usage holds the reservation. Use `verify` to reconcile without repeating the attempt. For embedded checks `next` can do the same. An overrun or conflicting measurements block acceptance.
+
 ## Installed protection boundary
 
 ### Process execution
@@ -170,7 +181,7 @@ Installation must demonstrate that forbidden writes, reads of a test secret and 
 
 `profiles` contains product, harness and research. Set a disabled profile to `{"enabled": false}`. An enabled profile defines `prepare` and `build` commands, `checks` with `requirement_ids` and `argv`, `write_roots`, `research_roots`, and `gates` for NFR, conformance and security. An empty prepare or build requires `no_build_reason`. A disabled gate requires `reason`. The reviewer is always enabled. Research writes only in disjoint research directories. The harness profile modifies a candidate harness under a separately frozen controller. See `workflow_adapters.validate_config` for types and errors.
 
-Required top-level keys are `schema_version=1`, `sandbox`, `decision_source`, `authorities`, `profiles`, `model_identity` and `exceptions`. Adapters specify `protocol=1`, `argv` and `executable_sha256`. The decision source also declares `transport_id` and `roots`. Authorities map `owner_id` to `author_id`, `transport_id` and allowed `actions`. The default exceptions policy is empty. Unknown keys, types or versions block startup. Keep secrets out of wrapper and adapter arguments recorded in the audit.
+Required top-level keys are `schema_version=1`, `sandbox`, `decision_source`, `authorities`, `profiles`, `model_identity`, `quotas` and `exceptions`. Adapters specify `protocol=1`, `argv` and `executable_sha256`. The decision source also declares `transport_id` and `roots`. Authorities map `owner_id` to `author_id`, `transport_id` and allowed `actions`. The default exceptions policy is empty. Unknown keys, types or versions block startup. Keep secrets out of wrapper and adapter arguments recorded in the audit.
 
 ### What belongs in the MR
 

@@ -88,6 +88,14 @@ The controller checks bindings during installation verification and before execu
 
 Before acceptance, inspect `model_pair` in the `status` output. With `observed`, the adapter confirmed both models across all substantive calls. With `declared`, only the assignment is known for at least one role. Incomplete `model_observation` data from the adapter can leave a silent substitution undetected. A detected mismatch (`conflict`) blocks the result. Resolve the cause and follow the README rules for starting a new cycle.
 
+### Set a budget for one change
+
+R2 requires both quotas. In `WORKFLOW_CONFIG` set `time_ms` for R1, R2 and R3. For example, `"R2": {"time_ms": 3600000, "tokens": 20000}` allows one hour of execution and 20,000 input and output tokens combined. On R1 and R3 you can omit `tokens` to track usage without a cap.
+
+On R2 a manual limit takes priority. If omitted, the trusted adapter must supply `r2_default` from account, session or platform settings. It must cover the entire change. A context window or a monetary balance cannot supply this value. If unavailable, set `quotas.R2.tokens` manually before activation. Check the amount and source on the activation card. The teaching example uses simulated measurements. Test enforcement on your platform.
+
+Finish active changes on the pinned installation before changing the limits. Run installation verification and activation again. Switching sessions never replenishes a budget. `status` shows the balance. At `quota exhausted` new work stops. An unknown outcome keeps its reservation until `verify` retrieves measurements via `observe`.
+
 ## 2. Verify the installation and activate the profile
 
 From the component root, run `openspec --version` (this kit revision requires 1.13.1) and `openspec schema validate aef`. Run `python3 .aef/checks/check-placeholders.py` and fill any remaining slots. If the controller still needs to be pinned, the platform owner runs `python3 .aef/checks/aef.py verify --installation --freeze "$CONTROLLER"`, where `CONTROLLER` is a new absolute path outside the worktree. For the following steps, set the same variable to the pinned controller directory.
@@ -140,7 +148,7 @@ For acceptance, read the `acceptance.md` produced near the end of the workflow a
 
 ### After a process interruption
 
-Run `aef status "$CHANGE"`. In the `interrupted` state run `aef next "$CHANGE"`. The controller checks the outcome by `execution_id`, finishes pending writes and stops before the next step. For an interrupted role, `verify` only retrieves the outcome. Even `resume` cannot authorize a retry if the outcome is unknown. Before dispatching the reviewer, the controller may rerun an isolated check with no recorded outcome. It reuses completed checks.
+Run `aef status "$CHANGE"`. In the `interrupted` state run `aef next "$CHANGE"`. The controller checks the outcome by `execution_id`, finishes pending writes and stops before the next step. For an interrupted role, `verify` only retrieves the outcome. Even `resume` cannot authorize a retry if the outcome is unknown. For an interrupted explicit check use `verify`. For an embedded check `next` can also reconcile the attempt. Retry only after a confirmed abort with measured usage. Completed checks are reused.
 
 If the worktree was lost, recreate it at the original path in the same repository. Restore the base revision and local edits. The journal contains the producer’s changed files if the controller saved the outcome. Otherwise you need a backup. The controller only verifies the restored files.
 
@@ -251,7 +259,7 @@ Point `OLD_KIT` to the trusted previous kit. After the backup, run this block fr
 
 Move the previous kit files out of all worktrees, including `.claude/chain/chain.env`. Preserve user files. Disable previous entry points, including CI. The previous `aef doctor` must fail on the missing bindings for the same root. Install the prepared kit and point `CONTROLLER` and project commands to the new pinned version. Confirm `active=false`, complete step 2 and check for `active=true` before resuming assignments. Never reuse previous approvals.
 
-To roll back before starting work, disable the new entry point and move `.aef/` and its bindings outside the component. Confirm the new controller cannot run. Restore the saved installation. Verify and activate the previous protected profile again, or restore only the previous event entry point. Finish any started tasks on their original version.
+To roll back before starting work, disable the new entry point and move `.aef/` and its bindings outside the component. Confirm the new controller cannot run. Restore the saved installation and its matching `WORKFLOW_CONFIG`. The old controller does not recognize `quotas`. Verify and activate the previous protected profile again, or restore only the previous event entry point. Finish any started tasks on their original version.
 
 ### Optional Claude adapter
 
